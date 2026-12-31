@@ -17,11 +17,11 @@ Open http://localhost:5173. The static production files are in `dist/`.
 ## Phase 1 — playable road prototype
 
 - Worldwide pan/zoom and location search; preset cities and latitude/longitude work without geocoding requests.
-- Training road network with generated geometry (illustrative, not real streets), automatic explorers, connected routes, speeds, fuel, map layers, and time control.
-- On-demand road region loading from OpenStreetMap via Overpass, with a small-area OpenStreetMap XML fallback. Zoom into a region and select **Load real roads**; the first real region replaces the training network. Additional loads add directed edges to the same graph up to a prototype limit of five region requests.
+- Real OpenStreetMap roads from the outset: a bundled Athens extract with 1,020 road segments. Automatic explorers, connected routes, speeds, fuel, map layers, and time control. The map uses the original TravelEmpire vehicle PNGs, with all original car SVGs and vehicle graphics restored.
+- On-demand road region loading from OpenStreetMap via Overpass, with a small-area OpenStreetMap XML fallback. Zoom into a region and select **Load real roads**; Additional loads add real directed edges to the graph, up to 12 regional extracts per local prototype save.
 - OSM roads use explicit shared node IDs, one-way directions, basic motor access tags, speed limits, bridges and tunnels. Turn restrictions and full conditional access are not implemented yet.
 - Vehicle simulation is independent from map rendering and uses elapsed simulation time. It runs while the game tab is active, not as an always-online backend.
-- Local browser saving/export only. Settings also supports importing regional OSM XML or Overpass-compatible JSON files without a live road API. Live base imagery, optional online search and OSM imports require third-party services; the training runtime is self-contained.
+- Local browser saving/export only. Settings also supports importing regional OSM XML or Overpass-compatible JSON files without a live road API. Live base imagery, optional online search and OSM imports require third-party services; the bundled Athens road simulation is self-contained.
 - Company, Finance and Research are planned future modules, not yet functional economic systems. The displayed starting balance is illustrative.
 
 ## Next milestones
