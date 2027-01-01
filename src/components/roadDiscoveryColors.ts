@@ -5,7 +5,7 @@ export const ROAD_DISCOVERY_COLORS={undiscovered:'#B34B5A',discovered:'#2563EB'}
 
 /** Keep the additional viewport-only source bounded on mobile. Discoveries are never capped here. */
 export function visibleUndiscoveredRoadLimit(zoom:number,mobile:boolean,enabled:boolean):number{
- return enabled&&zoom>=9?(mobile?6000:12000):0;
+ return enabled&&zoom>=9?(zoom>=14?(mobile?12000:24000):(mobile?6000:12000)):0;
 }
 
 /** Only roads present in the real graph and not in the saved discovery set can be red.

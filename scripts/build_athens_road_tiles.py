@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Build complete 0.1-degree Greater Athens road packages from a Greece OSM PBF.
+
+The files are read-only game assets, not a database or player data.
+Input: https://download.geofabrik.de/europe/greece-latest.osm.pbf
+OSM data © OpenStreetMap contributors, ODbL 1.0.
+"""
+import argparse
+import gzip
+import json
+import math
+from collections import Counter
+from contextlib import ExitStack
+from pathlib import Path
+import tempfile
+import shutil
+
+import osmium
+
+HIGHWAYS = set("motorway motorway_link trunk trunk_link primary primary_link secondary secondary_link tertiary tertiary_link unclassified residential living_street service road track".split())
+PARENTS = ("access", "vehicle", "motor_vehicle", "motorcar")
+TILES = {f"{x}_{y}" for x in range(236, 239) for y in range(379, 381)}
+FORMAT = "travelempire-road-tiles-v2-levels"
+ROOT = Path(__file__).resolve().parents[1]
+
+def tag(value):
+    return str(value or "").strip().lower()
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pbf", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=ROOT / "public/data/roads")
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    counts, seen = Counter(), set()
+
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        tmp = Path(tmp)
+        outputs = {key: stack.enter_context(gzip.open(tmp / f"athens-{key}.v2.jsonl.gz", "wt", encoding="utf-8", compresslevel=6)) for key in TILES}
+
+        class Handler(osmium.SimpleHandler):
+            def way(self, way):
+                t = {v.k: v.v for v in way.tags}
+                highway = t.get("highway")
+                if highway not in HIGHWAYS or t.get("area") == "yes":
+                    return
+                restricted = any(tag(t.get(k)) in {"no", "private"} for k in PARENTS)
+                conditional = any(k + ":conditional" in t for k in ("taxi", "psv", *PARENTS))
+                taxi_only = restricted and not conditional and tag(t.get("taxi", t.get("psv"))) in {"yes", "designated", "permissive"}
+                if restricted and not taxi_only:
+                    return
+                direction = tag(t.get("oneway:taxi", t.get("oneway:psv", t.get("oneway"))) if taxi_only else t.get("oneway"))
+                oneway = -1 if direction in {"-1", "reverse"} else 1 if direction in {"yes", "true", "1"} else 0 if direction in {"no", "false", "0"} else int(t.get("junction") == "roundabout" or highway == "motorway")
+                try:
+                    raw = tag(t.get("maxspeed"))
+                    speed = float(raw.split()[0]) * (1.609344 if "mph" in raw else 1)
+                    if not 5 <= speed <= 160:
+                        speed = 50
+                except (ValueError, IndexError):
+                    speed = 50
+                extras = {"taxiOnly": True} if taxi_only else {}
+                for name in ("layer", "level"):
+                    if name in t:
+                        try:
+                            value = float(t[name])
+                            if math.isfinite(value):
+                                extras[name] = value
+                        except ValueError:
+                            pass
+                for name in ("bridge", "tunnel"):
+                    if name in t and tag(t[name]) not in {"no", "false", "0", ""}:
+                        extras[name] = True
+                nodes = list(way.nodes)
+                for a, b in zip(nodes, nodes[1:]):
+                    if a.ref == b.ref:
+                        continue
+                    try:
+                        ax, ay, bx, by = a.lon, a.lat, b.lon, b.lat
+                    except osmium.InvalidLocationError:
+                        continue
+                    # Match the original midpoint tile convention; preserve
+                    # shared OSM node IDs without artificial intersection nodes.
+                    key = f"{math.floor((ax+bx)/2/.1)}_{math.floor((ay+by)/2/.1)}"
+                    if key not in TILES:
+                        continue
+                    length = round(6371000 * math.hypot(math.radians(bx-ax)*math.cos(math.radians((ay+by)/2)), math.radians(by-ay)), 2)
+                    rid = f"{way.id}:{a.ref}:{b.ref}"
+                    if length <= 0 or rid in seen:
+                        continue
+                    seen.add(rid)
+                    road = {"id": rid, "a": a.ref, "b": b.ref, "coordinates": [[ax,ay],[bx,by]], "length": length, "highway": highway, "speed": round(speed), "oneway": oneway, **extras}
+                    outputs[key].write(json.dumps(road,separators=(",",":"))+"\n")
+                    counts[key] += 1
+
+        Handler().apply_file(str(args.pbf), locations=True, idx="flex_mem")
+        stack.close()
+        # Refuse to publish a clipped or bogus city extract. These two core
+        # Athens tiles include dense streets on both sides of longitude 23.7.
+        if counts["236_379"] < 10000 or counts["237_379"] < 10000 or sum(counts.values()) < 40000:
+            raise SystemExit(f"Incomplete Athens extract: {dict(counts)}")
+        manifest_path = args.output / "local-tiles-manifest.json"
+        manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"format": FORMAT,"tileSize": .1,"tiles": {}}
+        if manifest["format"] != FORMAT or manifest["tileSize"] != .1:
+            raise SystemExit("Unrecognized road manifest")
+        dest = args.output / "tiles"
+        dest.mkdir(exist_ok=True)
+        for key in sorted(TILES):
+            if not counts[key]:
+                continue
+            filename = f"athens-{key}.v2.jsonl.gz"
+            if (tmp / filename).stat().st_size >= 25*1024*1024:
+                raise SystemExit(f"Package exceeds static asset size: {filename}")
+            with gzip.open(tmp / filename, "rt", encoding="utf-8") as data:
+                if sum(1 for line in data if line.strip()) != counts[key]:
+                    raise SystemExit(f"Road package validation failed: {filename}")
+            shutil.move(str(tmp / filename), str(dest / filename))
+            manifest["tiles"][key] = {"file": filename, "edges": counts[key]}
+        manifest_path.write_text(json.dumps(manifest, indent=2)+"\n")
+        print(f"Generated and verified {sum(counts.values())} real segments: {dict(counts)}")
+
+if __name__ == "__main__":
+    main()

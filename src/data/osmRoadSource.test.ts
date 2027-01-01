@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {parseRoadElements} from './osmRoadSource';
+import {parseRoadElements,localRegionId,localRegionBounds,localRegionIdsForBounds,roadsInBounds} from './osmRoadSource';
 const nodes=[
  {type:'node' as const,id:1,lon:23.7,lat:37.9},
  {type:'node' as const,id:2,lon:23.701,lat:37.9},
@@ -20,5 +20,23 @@ describe('local OpenStreetMap road import',()=>{
   const roads=parseRoadElements([...nodes,way(17,{highway:'service',access:'no',taxi:'yes','oneway:taxi':'-1'}),way(18,{highway:'secondary',junction:'roundabout'})]);
   expect(roads[0]).toMatchObject({taxiOnly:true,oneway:-1});
   expect(roads[2].oneway).toBe(1);
+ });
+});
+
+describe('deterministic real road region coverage',()=>{
+ it('the same cell always requests the same full bounds',()=>{
+  const id=localRegionId([23.701,37.971]);
+  expect(localRegionId([23.709,37.979])).toBe(id);
+  const b=localRegionBounds(id,.003);
+  expect(b.west).toBeLessThan(23.701);expect(b.east).toBeGreaterThan(23.709);
+ });
+ it('enumerates a bounded street view but does not request nationwide data',()=>{
+  expect(localRegionIdsForBounds(23.69,23.73,37.96,37.99).length).toBeGreaterThan(1);
+  expect(localRegionIdsForBounds(20,25,35,40)).toEqual([]);
+ });
+ it('retains full real segments across cell boundaries and omits unrelated ways',()=>{
+  const roads=parseRoadElements([...nodes,way(17,{highway:'residential'})]);
+  expect(roadsInBounds(roads,{west:23.7005,east:23.7015,south:37.89,north:37.91}).map(r=>r.id)).toEqual(['17:1:2','17:2:3']);
+  expect(roadsInBounds(roads,{west:24,east:25,south:37,north:38})).toEqual([]);
  });
 });

@@ -6,7 +6,7 @@ export interface RoadSegment {id:string;a:number;b:number;coordinates:[[number,n
  /** Optional OSM vertical metadata; absent on existing v1 tiles. */
  layer?:number;bridge?:boolean;tunnel?:boolean;level?:number;taxiOnly?:boolean;
 }
-type Manifest={format:string;tileSize:number;tiles:Record<string,{file:string;edges:number}>};
+type Manifest={format:string;tileSize:number;tiles:Record<string,{file:string;edges:number;partial?:boolean}>};
 let manifestPromise:Promise<Manifest>|undefined;
 const cache=new Map<string,RoadSegment[]>();
 const pending=new Map<string,Promise<RoadSegment[]>>();
@@ -49,7 +49,12 @@ export async function roadTileManifest():Promise<Manifest>{
    if(parsed||cachedPackageUrls.has(info.file))retained[id]=info;
   }
   const remote=storage?await readManifest(storage+'tiles-manifest.json'):undefined;
-  return {...empty,tiles:{...local.tiles,...retained,...remote?.tiles}};
+  // A complete bundled extract cannot be replaced by an older cached starter.
+  const tiles={...retained,...remote?.tiles,...local.tiles};
+  for(const [id,info] of Object.entries(local.tiles))if(info.partial||info.file.startsWith('starter-')){
+   tiles[id]=remote?.tiles[id]??retained[id]??info;
+  }
+  return {...empty,tiles};
  })().catch(e=>{manifestPromise=undefined;throw e});
  return manifestPromise;
 }

@@ -199,7 +199,8 @@ type Basemap='standard'|'satellite';
 type Props={depots?:Array<{id:string;name:string;lng:number;lat:number;capacity:number}>;companyId?:string;purchasedFerryRouteIds?:string[];ferryServiceStartedAt?:Record<string,number>;unlockedHarbourIds?:string[];selecting:boolean;onLocationSelected:(location:Headquarters)=>void;headquarters:Headquarters|null;taxis?:Taxi[];drivers?:DriverRecord[];ownedProperties?:PropertyHolding[];constructionSites?:Array<{id:string;name:string;longitude:number;latitude:number}>;constructionFreight?:Array<{id:string;siteName:string;freight:ConstructionFreight}>;collectorFleet?:CollectorVehicle[];collectorSuppliers?:Record<string,GeneratedSupplier>;constructionFreightFocus?:{id:string;token:number}|null;vehicleFocus?:{id:string;token:number}|null;exploredEdgeIds?:string[];graph?:RoadGraph|null;roadGraphVersion?:number;onTrafficIncidentsChange?:(incidents:TrafficIncident[])=>void;onViewportChange?:(bounds:{west:number;east:number;south:number;north:number})=>void;onExplorerCommand?:(id:string,action:'home'|'resume'|'teleport')=>void;onRequestRecovery?:(id:string,purpose:'fuel'|'depot')=>void;recoveryTargetIds?:string[];recoveryRequestedIds?:string[];gameClock?:GameClock|null;layersToggleToken?:number;shiftHours?:8|10;onShiftHoursChange?:(hours:8|10)=>void};
 const key=import.meta.env.VITE_MAPTILER_KEY?.trim();const customStyle=import.meta.env.VITE_MAP_STYLE_URL?.trim();
 function styleFor(mode:Basemap):string|null{if(!key)return mode==='standard'?customStyle||null:null;return `https://api.maptiler.com/maps/${mode==='standard'?'streets-v4':'hybrid'}/style.json?key=${encodeURIComponent(key)}`;}
-export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],ferryServiceStartedAt={},unlockedHarbourIds=[],selecting,onLocationSelected,headquarters,taxis=[],drivers=[],ownedProperties=[],constructionSites=[],constructionFreight=[],collectorFleet=[],collectorSuppliers,constructionFreightFocus=null,vehicleFocus=null,exploredEdgeIds=[],graph,roadGraphVersion=0,onTrafficIncidentsChange,onExplorerCommand,onRequestRecovery,recoveryTargetIds=[],recoveryRequestedIds=[],gameClock,layersToggleToken=0}:Props){
+export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],ferryServiceStartedAt={},unlockedHarbourIds=[],selecting,onLocationSelected,headquarters,taxis=[],drivers=[],ownedProperties=[],constructionSites=[],constructionFreight=[],collectorFleet=[],collectorSuppliers,constructionFreightFocus=null,vehicleFocus=null,exploredEdgeIds=[],graph,roadGraphVersion=0,onTrafficIncidentsChange,onViewportChange,onExplorerCommand,onRequestRecovery,recoveryTargetIds=[],recoveryRequestedIds=[],gameClock,layersToggleToken=0}:Props){
+ const viewportCallbackRef=useRef(onViewportChange);viewportCallbackRef.current=onViewportChange;
  const driversRef=useRef(drivers);driversRef.current=drivers;
  const [perfOpen,setPerfOpen]=useState(false);
  const [perfSnapshot,setPerfSnapshot]=useState<PerformanceSnapshot|null>(null);
@@ -1175,7 +1176,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    if(!graph){remove();setRoadStatus('Waiting for geographic road tiles');return;}
    const bounds=instance.getBounds();
    const west=bounds.getWest(),east=bounds.getEast(),south=bounds.getSouth(),north=bounds.getNorth();
-   // Only existing graph roads are coloured. Panning the map must not trigger nationwide road downloads.
+   // Only loaded real roads are coloured. Street-level moves request missing bounded regions.
    // Ignore duplicate moveend notifications when neither bounds nor sources changed.
    // Source existence is checked to support map-style reloads.
    const signature=[west,east,south,north].map(v=>v.toFixed(5)).join(':')+'|zoom='+instance.getZoom().toFixed(2)+'|'+roadGraphVersion+'|levels='+showRoadLevelsDebug+'|red='+showUndiscoveredRoads;
@@ -1183,6 +1184,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
     if(scanComplete)refreshPurpleRoads();
     return;
    }
+   if(instance.getZoom()>=13)viewportCallbackRef.current?.({west,east,south,north});
    // Duplicate moveend/zoomend events must not cancel the active scan.
    if(scanTimer!==undefined)clearTimeout(scanTimer);
    ++scanRevision;

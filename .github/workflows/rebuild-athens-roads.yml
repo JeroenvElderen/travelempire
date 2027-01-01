@@ -1,0 +1,37 @@
+name: Rebuild full Athens road assets
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - scripts/build_athens_road_tiles.py
+      - .github/workflows/rebuild-athens-roads.yml
+permissions:
+  contents: write
+concurrency:
+  group: athens-road-assets
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install osmium
+      - name: Download authoritative Greece OSM snapshot
+        run: curl --fail --location --retry 3 --max-time 300 https://download.geofabrik.de/europe/greece-latest.osm.pbf --output /tmp/greece.osm.pbf
+      - name: Generate and validate complete street packages
+        run: python scripts/build_athens_road_tiles.py --pbf /tmp/greece.osm.pbf
+      - name: Commit verified static assets
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/roads/local-tiles-manifest.json public/data/roads/tiles/athens-*.v2.jsonl.gz
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Restore complete Greater Athens OSM road packages"
+          git push origin HEAD:main

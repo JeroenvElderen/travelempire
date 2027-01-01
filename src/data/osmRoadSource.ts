@@ -1,4 +1,4 @@
-/** Small cached real-world road extracts for explicitly selected headquarters.
+/** Small cached real-world road extracts for headquarters, explorers and street-level views.
  * OSM node and edge IDs match the original geographic import convention. */
 import type {RoadSegment} from './roadTiles';
 type OSMNode={type:'node';id:number;lat:number;lon:number};
@@ -44,52 +44,85 @@ export function parseRoadElements(elements:readonly OSMElement[]):RoadSegment[]{
  }
  return result;
 }
-function xmlElements(content:string):OSMElement[]{
- const doc=new DOMParser().parseFromString(content,'application/xml');
- if(doc.querySelector('parsererror'))throw Error('Invalid OSM road extract');
- const elements:OSMElement[]=[];
- for(const n of Array.from(doc.querySelectorAll('osm > node')))elements.push({type:'node',id:Number(n.getAttribute('id')),lon:Number(n.getAttribute('lon')),lat:Number(n.getAttribute('lat'))});
- for(const w of Array.from(doc.querySelectorAll('osm > way'))){
-  const tags=Object.fromEntries(Array.from(w.querySelectorAll('tag')).map(t=>[t.getAttribute('k')??'',t.getAttribute('v')??'']));
-  elements.push({type:'way',id:Number(w.getAttribute('id')),nodes:Array.from(w.querySelectorAll('nd')).map(n=>Number(n.getAttribute('ref'))),tags});
- }
- return elements;
-}
+
+export const LOCAL_REGION_SIZE=.02;
+const CACHE_NAME='travelempire-real-regions-v2';
 const localRequests=new Map<string,Promise<RoadSegment[]>>();
+type Bounds={west:number;east:number;south:number;north:number};
+export function localRegionId(point:[number,number]):string{
+ return Math.floor(point[0]/LOCAL_REGION_SIZE)+'_'+Math.floor(point[1]/LOCAL_REGION_SIZE);
+}
+export function localRegionBounds(id:string,padding=0):Bounds{
+ const [x,y]=id.split('_').map(Number);
+ if(!Number.isInteger(x)||!Number.isInteger(y))throw Error('Invalid road region');
+ return {west:Math.max(-180,x*LOCAL_REGION_SIZE-padding),east:Math.min(180,(x+1)*LOCAL_REGION_SIZE+padding),
+  south:Math.max(-90,y*LOCAL_REGION_SIZE-padding),north:Math.min(90,(y+1)*LOCAL_REGION_SIZE+padding)};
+}
+export function localRegionCenter(id:string):[number,number]{
+ const b=localRegionBounds(id);return [(b.west+b.east)/2,(b.south+b.north)/2];
+}
+export function localRegionIdsForBounds(west:number,east:number,south:number,north:number):string[]{
+ // Only bounded street-level views; never enumerate an entire country.
+ if(![west,east,south,north].every(Number.isFinite)||east<=west||north<=south||east-west>.065||north-south>.065)return [];
+ const result:string[]=[];
+ for(let x=Math.floor(west/LOCAL_REGION_SIZE);x<=Math.floor(east/LOCAL_REGION_SIZE);x++)
+  for(let y=Math.floor(south/LOCAL_REGION_SIZE);y<=Math.floor(north/LOCAL_REGION_SIZE);y++)
+   if(x>=-9000&&x<9000&&y>=-4500&&y<4500)result.push(x+'_'+y);
+ return result;
+}
+export function roadsInBounds(roads:readonly RoadSegment[],b:Bounds):RoadSegment[]{
+ // Retain original full OSM segments and node IDs at borders.
+ return roads.filter(r=>{
+  const [a,c]=r.coordinates;
+  return Math.min(a[0],c[0])<=b.east&&Math.max(a[0],c[0])>=b.west&&
+   Math.min(a[1],c[1])<=b.north&&Math.max(a[1],c[1])>=b.south;
+ });
+}
 async function cachedRegion(key:string):Promise<RoadSegment[]|undefined>{
- try{const c=await caches.open('travelempire-real-regions-v1');const r=await c.match(key);if(!r)return;const value=await r.json();return Array.isArray(value)?value:undefined;}catch{return;}
+ try{const c=await caches.open(CACHE_NAME);const r=await c.match(key);if(!r)return;const value=await r.json();return Array.isArray(value)?value:undefined;}catch{return;}
 }
 async function rememberRegion(key:string,roads:RoadSegment[]):Promise<void>{
- try{const c=await caches.open('travelempire-real-regions-v1');await c.put(key,new Response(JSON.stringify(roads),{headers:{'Content-Type':'application/json'}}));}catch{/* cache unavailable; use live roads for this session */}
+ try{const c=await caches.open(CACHE_NAME);await c.put(key,new Response(JSON.stringify(roads),{headers:{'Content-Type':'application/json'}}));}catch{/* cache unavailable */}
 }
-async function request(url:string,timeout:number):Promise<Response>{
- const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeout);
- try{const r=await fetch(url,{signal:controller.signal});if(!r.ok)throw Error('Road service HTTP '+r.status);return r;}
- finally{clearTimeout(timer);}
+// Keep uncached requests serialized and bounded. Static packages are preferred
+// for larger datasets. Respect public Overpass fair-use and rate limits.
+let requestTail:Promise<unknown>=Promise.resolve(),nextRequestAt=0,cooldownUntil=0;
+const requestTimes:number[]=[];
+async function downloadRegion(id:string):Promise<RoadSegment[]>{
+ if(Date.now()<cooldownUntil)throw Error('Road service is temporarily rate-limited; retry later.');
+ if(typeof navigator!=='undefined'&&!navigator.onLine)throw Error('Internet is unavailable; cached roads only.');
+ const now=Date.now();while(requestTimes.length&&requestTimes[0]<now-3600000)requestTimes.shift();
+ if(requestTimes.length>=40)throw Error('Live road request budget reached; use static data or wait before continuing.');
+ await new Promise(resolve=>setTimeout(resolve,Math.max(0,nextRequestAt-Date.now())));
+ requestTimes.push(Date.now());nextRequestAt=Date.now()+5000;
+ // An overlap covers border junctions without inventing connections.
+ const b=localRegionBounds(id,.003);
+ const box=[b.south,b.west,b.north,b.east].map(n=>n.toFixed(5)).join(',');
+ const q='[out:json][timeout:25];way["highway"~"^('+[...HIGHWAYS].join('|')+')$"]('+box+');(._;>;);out body;';
+ const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),35000);
+ try{
+  const endpoint=(import.meta.env.VITE_OSM_OVERPASS_URL??'https://overpass-api.de/api/interpreter').trim();
+  const url=new URL(endpoint);url.searchParams.set('data',q);
+  const r=await fetch(url.href,{signal:controller.signal});
+  if(!r.ok){
+   if(r.status===429||r.status===503)cooldownUntil=Date.now()+120000;
+   throw Error('Road service HTTP '+r.status);
+  }
+  const data=await r.json() as {elements?:OSMElement[];remark?:string};
+  if(data.remark||!Array.isArray(data.elements))throw Error('Incomplete OpenStreetMap region; will retry.');
+  return roadsInBounds(parseRoadElements(data.elements),b);
+ }finally{clearTimeout(timer);}
 }
-export function localRegionId(point:[number,number]):string{
- const size=.008;return Math.floor(point[0]/size)+'_'+Math.floor(point[1]/size);
+export function loadLocalRoadRegionById(id:string):Promise<RoadSegment[]>{
+ const existing=localRequests.get(id);if(existing)return existing;
+ const task=(async()=>{
+  const key=new URL('data/local-road-region/v2/'+id+'.json',window.location.href).href;
+  const saved=await cachedRegion(key);if(saved!==undefined)return saved;
+  const request=requestTail.then(()=>downloadRegion(id));
+  requestTail=request.catch(()=>{});
+  const roads=await request;await rememberRegion(key,roads);return roads;
+ })().finally(()=>localRequests.delete(id));localRequests.set(id,task);return task;
 }
 export function loadLocalRoadRegion(point:[number,number]):Promise<RoadSegment[]>{
- const id=localRegionId(point),existing=localRequests.get(id);if(existing)return existing;
- const task=(async()=>{
-  const key=new URL('data/local-road-region/'+id+'.json',window.location.href).href;
-  const saved=await cachedRegion(key);if(saved?.length)return saved;
-  const [lon,lat]=point;const dlat=.006,dlon=Math.min(.012,.006/Math.max(.4,Math.cos(lat*Math.PI/180)));
-  const west=lon-dlon,east=lon+dlon,south=lat-dlat,north=lat+dlat;
-  const box=[south,west,north,east].map(n=>n.toFixed(5)).join(',');
-  const q='[out:json][timeout:18];way["highway"]('+box+');(._;>;);out body;';
-  let roads:RoadSegment[]=[];
-  try{const r=await request('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(q),20000);
-   const data=await r.json() as {elements?:OSMElement[]};
-   if(Array.isArray(data.elements))roads=parseRoadElements(data.elements);
-  }catch{/* try only one small standard OSM map request */}
-  if(!roads.length){
-   const bbox=[west,south,east,north].map(n=>n.toFixed(5)).join(',');
-   const r=await request('https://api.openstreetmap.org/api/0.6/map?bbox='+bbox,15000);
-   roads=parseRoadElements(xmlElements(await r.text()));
-  }
-  if(!roads.length)throw Error('No drivable OpenStreetMap roads were found near this headquarters.');
-  await rememberRegion(key,roads);return roads;
- })().finally(()=>localRequests.delete(id));localRequests.set(id,task);return task;
+ return loadLocalRoadRegionById(localRegionId(point));
 }

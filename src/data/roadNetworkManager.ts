@@ -1,4 +1,4 @@
-import {loadLocalRoadRegion,localRegionId} from './osmRoadSource';
+import {loadLocalRoadRegionById,localRegionId,localRegionCenter,localRegionBounds,localRegionIdsForBounds} from './osmRoadSource';
 import {diagnostic} from '../frontendDiagnostics';
 import {hardcodedRoadSpeedKph} from './hardcodedSpeedLimits';
 import {loadRoadTile,releaseRoadTile,roadTileManifest,tileId,type RoadSegment} from './roadTiles';
@@ -30,6 +30,7 @@ export class RoadNetworkManager {
  private graphWorker:Worker|null=null;private workerSequence=0;
  private workerRequests=new Map<number,{resolve:(delta:GraphDelta)=>void;reject:(error:Error)=>void}>();
  private inFlight=0;private disposed=false;private tileSize=0.1;private available=new Set<string>();
+ private completeAvailable=new Set<string>();private initializing=false;private initialized=false;
  private memoryGuardLogged=false;
  private essentialGuardLogged=false;
  private canLoadAdditionalRoads(essential=false):boolean{
@@ -48,7 +49,7 @@ export class RoadNetworkManager {
  private publishTimer:ReturnType<typeof setTimeout>|null=null;private lastPublishedAt=0;private publishedOnce=false;
  private publishGraph(){if(this.disposed)return;const started=performance.now();diagnostic('roads:publish',`nodes=${this.graph.nodeKeys.length} edges=${this.edgeTotal} tiles=${this.loaded.size}`);// Keep the graph identity stable: nodes, edges and nodeKeys are already updated in place.
  this.onGraph(this.graph,this.loaded.size);const elapsed=performance.now()-started;diagnostic('roads:publish-complete',`callbackMs=${Math.round(elapsed)} nodes=${this.graph.nodeKeys.length}`);this.lastPublishedAt=performance.now();this.publishedOnce=true;}
- private scheduleGraphPublish(){if(this.disposed)return;const elapsed=performance.now()-this.lastPublishedAt;if(!this.publishedOnce||elapsed>=GRAPH_PUBLISH_INTERVAL_MS){if(this.publishTimer!==null){clearTimeout(this.publishTimer);this.publishTimer=null;}this.publishGraph();return;}if(this.publishTimer!==null)return;this.publishTimer=setTimeout(()=>{this.publishTimer=null;this.publishGraph();},Math.max(0,GRAPH_PUBLISH_INTERVAL_MS-elapsed));}
+ private scheduleGraphPublish(){if(this.disposed||this.initializing)return;const elapsed=performance.now()-this.lastPublishedAt;if(!this.publishedOnce||elapsed>=GRAPH_PUBLISH_INTERVAL_MS){if(this.publishTimer!==null){clearTimeout(this.publishTimer);this.publishTimer=null;}this.publishGraph();return;}if(this.publishTimer!==null)return;this.publishTimer=setTimeout(()=>{this.publishTimer=null;this.publishGraph();},Math.max(0,GRAPH_PUBLISH_INTERVAL_MS-elapsed));}
  private edgeTotal=0;
  private graph:RoadGraph={nodes:new Map(),edges:new Map(),nodeKeys:[]};
  private prepareInWorker(roads:RoadSegment[]):Promise<GraphDelta>{
@@ -71,23 +72,55 @@ export class RoadNetworkManager {
  get nodeCount(){return this.graph.nodeKeys.length;}
  get edgeCount(){return this.edgeTotal;}
  async initialize(point:Point):Promise<RoadGraph>{
+  this.initializing=true;
   const manifest=await roadTileManifest();this.tileSize=manifest.tileSize;this.available=new Set(Object.keys(manifest.tiles));
+  this.completeAvailable=new Set(Object.entries(manifest.tiles).filter(([,info])=>!info.partial&&!info.file.startsWith('starter-')).map(([id])=>id));
   const id=tileId(point[0],point[1],this.tileSize);
-  // Load tiles around HQ before dispatch; an empty centre tile is allowed.
-  const nearby=this.idsNear(point,1500).filter(k=>this.available.has(k));
-  nearby.sort((a,b)=>this.tileDistance(a,point)-this.tileDistance(b,point));
-  // Establish a usable local graph before starting broad background prefetch.
-  for(const key of nearby){if(this.disposed)break;try{await this.load(key);}catch(error){diagnostic('roads:initial-tile',String(error));}if(this.graph.nodeKeys.length)break;}
-  const hasNearbyRoad=()=>this.graph.nodeKeys.some(key=>{
+  const hasNearbyRoad=(maxDistance:number)=>this.graph.nodeKeys.some(key=>{
    const n=this.graph.nodes.get(key)!;
-   return Math.hypot((n[0]-point[0])*Math.cos(point[1]*Math.PI/180),n[1]-point[1])*111320<=1000;
+   return Math.hypot((n[0]-point[0])*Math.cos(point[1]*Math.PI/180),n[1]-point[1])*111320<=maxDistance&&
+    this.graph.edges.get(key)?.some(edge=>edge.meters>0&&!edge.taxiOnly);
   });
-  if(!this.disposed&&!hasNearbyRoad()){
-   try{await this.load('local:'+localRegionId(point),await loadLocalRoadRegion(point));}
-   catch(error){diagnostic('roads:local-region',String(error));}
-  }
-  if(!this.disposed&&!hasNearbyRoad())throw Error(`No real road data near headquarters (${id}). Try again online or install regional road data.`);
-  this.consider([point]);return this.graph;
+  const nearby=this.idsNear(point,1500).filter(k=>this.completeAvailable.has(k));
+  nearby.sort((a,b)=>a===id?-1:b===id?1:this.tileDistance(a,point)-this.tileDistance(b,point));
+  try{
+   // Load complete packages first. A partial starter extract does NOT prove
+   // coverage, even if an old road happens to be within a kilometre of HQ.
+   for(const key of nearby){
+    if(this.disposed)break;
+    try{await this.load(key);}catch(error){this.failedUntil.set(key,Date.now()+60000);diagnostic('roads:initial-tile',String(error));}
+    if(this.loaded.has(id)&&hasNearbyRoad(150))break;
+   }
+   if(!this.disposed&&(!this.loaded.has(id)||!this.completeAvailable.has(id)||!hasNearbyRoad(500))){
+    try{await this.load('local:'+localRegionId(point));}
+    catch(error){diagnostic('roads:local-region',String(error));this.onError('Real street data unavailable: '+String(error));}
+   }
+   const covered=hasNearbyRoad(500);
+   if(!this.disposed&&!covered){
+    // Offline fallback is allowed only if the starter actually reaches HQ.
+    for(const key of this.idsNear(point,500).filter(k=>this.available.has(k)&&!this.completeAvailable.has(k))){
+     try{await this.load(key);}catch(error){diagnostic('roads:starter-fallback',String(error));}
+    }
+   }
+   if(!this.disposed&&!covered&&!hasNearbyRoad(150))throw Error(`No real drivable road near headquarters (${id}). Please choose a street or retry online.`);
+   if(!this.disposed){this.initialized=true;this.initializing=false;this.publishGraph();this.consider([point]);}
+   return this.graph;
+  }finally{this.initializing=false;}
+ }
+ private canRequest(id:string):boolean{
+  return !this.loaded.has(id)&&!this.queued.has(id)&&(this.failedUntil.get(id)??0)<=Date.now();
+ }
+ private hasCompleteTile(id:string):boolean{
+  return this.completeAvailable.has(id)&&(this.failedUntil.get(id)??0)<=Date.now();
+ }
+ private useLiveRegion(id:string):boolean{
+  if(!this.initialized)return false;
+  const b=localRegionBounds(id),eps=1e-8;
+  return ![[b.west+eps,b.south+eps],[b.west+eps,b.north-eps],[b.east-eps,b.south+eps],[b.east-eps,b.north-eps]]
+   .every(([x,y])=>this.hasCompleteTile(tileId(x,y,this.tileSize)));
+ }
+ private requestableStatic(id:string):boolean{
+  return this.available.has(id)&&(!this.initialized||this.hasCompleteTile(id));
  }
  private tileDistance(id:string,p:Point):number{const [x,y]=id.split('_').map(Number);return Math.hypot((x+.5)*this.tileSize-p[0],((y+.5)*this.tileSize-p[1])*Math.cos(p[1]*Math.PI/180));}
  private idsNear(p:Point,radius:number):string[]{
@@ -101,11 +134,11 @@ export class RoadNetworkManager {
  // even if no vehicle is nearby. Bound each request so a large zoom-out
  // cannot flood Safari with hundreds of road tile downloads.
  considerViewport(west:number,east:number,south:number,north:number){
-  if(this.disposed||!this.available.size||!this.canLoadAdditionalRoads())return;
+  if(this.disposed||this.initializing||!this.canLoadAdditionalRoads())return;
   if(typeof document!=='undefined'&&document.visibilityState==='hidden')return;
   if(![west,east,south,north].every(Number.isFinite))return;
   const width=Math.min(360,Math.max(0,east-west));
-  if(!width||north<=south)return;
+  if(!width||north<=south||width>.065||north-south>.065)return;
   const minX=Math.floor(west/this.tileSize),maxX=Math.floor(east/this.tileSize);
   const minY=Math.floor(south/this.tileSize),maxY=Math.floor(north/this.tileSize);
   const center:Point=[(west+east)/2,(south+north)/2];
@@ -118,8 +151,14 @@ export class RoadNetworkManager {
   const y1=Math.min(maxY,Math.floor(center[1]/this.tileSize)+16);
   for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++){
    const id=x+'_'+y;
-   if(this.available.has(id)&&!this.loaded.has(id)&&!this.queued.has(id)&&
+   if(this.requestableStatic(id)&&!this.loaded.has(id)&&!this.queued.has(id)&&
     (this.failedUntil.get(id)??0)<=Date.now())choices.push({id,distance:this.tileDistance(id,center)});
+  }
+  for(const cell of localRegionIdsForBounds(west,east,south,north)){
+   const id='local:'+cell;
+   if(!this.useLiveRegion(cell)||!this.canRequest(id))continue;
+   const p=localRegionCenter(cell);
+   choices.push({id,distance:Math.hypot(p[0]-center[0],p[1]-center[1])});
   }
   choices.sort((a,b)=>a.distance-b.distance);
   const capacity=Math.max(0,MAX_PENDING_TILES-this.queue.length);
@@ -137,9 +176,10 @@ export class RoadNetworkManager {
   * bounded road-loader backpressure needed by iPhone Safari.
   */
  considerHarbour(p:Point){
-  if(this.disposed||!this.available.size||!this.canLoadAdditionalRoads()||this.queue.length>=MAX_PENDING_TILES)return;
-  const id=tileId(p[0],p[1],this.tileSize);
-  if(!this.available.has(id)||this.loaded.has(id)||this.queued.has(id)||(this.failedUntil.get(id)??0)>Date.now())return;
+  if(this.disposed||this.initializing||!this.canLoadAdditionalRoads()||this.queue.length>=MAX_PENDING_TILES)return;
+  const staticId=tileId(p[0],p[1],this.tileSize);
+  const id=this.requestableStatic(staticId)?staticId:this.initialized?'local:'+localRegionId(p):'';
+  if(!id||!this.canRequest(id))return;
   this.queued.add(id);this.queue.push(id);this.priority.set(id,5);
   this.queue.sort((a,b)=>(this.priority.get(a)??Infinity)-(this.priority.get(b)??Infinity));
   this.pump();
@@ -155,7 +195,7 @@ export class RoadNetworkManager {
   * ferry port or island cannot silently join the HQ road network.
   */
  considerExplorerExpansion(explorers:readonly Point[]):number{
-  if(this.disposed||!this.available.size||!this.loaded.size||!explorers.length||!this.canLoadAdditionalRoads())return 0;
+  if(this.disposed||this.initializing||!this.loaded.size||!explorers.length||!this.canLoadAdditionalRoads())return 0;
   const capacity=Math.min(IOS_REDUCED_MEMORY?1:2,
    Math.max(0,MAX_PENDING_TILES-this.queue.length-this.inFlight));
   if(!capacity)return 0;
@@ -169,7 +209,7 @@ export class RoadNetworkManager {
     const ring=Math.max(Math.abs(dx),Math.abs(dy));
     if(ring===0)continue;
     const x=cx+dx,y=cy+dy,id=x+'_'+y;
-    if(!this.available.has(id)||this.loaded.has(id)||this.queued.has(id)||
+    if(!this.requestableStatic(id)||this.loaded.has(id)||this.queued.has(id)||
        (this.failedUntil.get(id)??0)>now)continue;
     let touchesLoaded=false;
     for(let ny=-1;ny<=1&&!touchesLoaded;ny++)
@@ -182,6 +222,25 @@ export class RoadNetworkManager {
     const existing=choices.get(id);
     if(!existing||score<existing.score)choices.set(id,{id,score});
    }
+  }
+  // Live coverage grows only around active scouts, one neighbouring cell
+  // at a time; it does not mark roads discovered or invent a connection.
+  if(this.initialized){
+   const liveChoices=new Map<string,{id:string;score:number}>();
+   for(const point of explorers){
+    if(!point.every(Number.isFinite))continue;
+    const [x,y]=localRegionId(point).split('_').map(Number);
+    for(const [dx,dy] of [[0,0],[-1,0],[1,0],[0,-1],[0,1]]){
+     const cell=(x+dx)+'_'+(y+dy),id='local:'+cell;
+     if(!this.useLiveRegion(cell)||!this.canRequest(id))continue;
+     const center=localRegionCenter(cell);
+     if(center[0]<=-180||center[0]>=180||center[1]<=-90||center[1]>=90)continue;
+     const score=Math.hypot(center[0]-point[0],center[1]-point[1])*40;
+     if(score<(liveChoices.get(id)?.score??Infinity))liveChoices.set(id,{id,score});
+    }
+   }
+   const next=[...liveChoices.values()].sort((a,b)=>a.score-b.score)[0];
+   if(next)choices.set(next.id,next);
   }
   const selected=[...choices.values()].sort((a,b)=>a.score-b.score).slice(0,capacity);
   for(const {id,score} of selected){
@@ -200,14 +259,14 @@ export class RoadNetworkManager {
   * roads. A small mobile reserve may be spent only on exact active tiles;
   * these requests never cross the hard Safari memory budget. */
  considerEssentialLocations(points:readonly Point[]):number{
-  if(this.disposed||!this.available.size||!this.canLoadAdditionalRoads(true))return 0;
+  if(this.disposed||this.initializing||!this.canLoadAdditionalRoads(true))return 0;
   if(typeof document!=='undefined'&&document.visibilityState==='hidden')return 0;
   let added=0;
   for(const point of points){
    if(!Number.isFinite(point[0])||!Number.isFinite(point[1]))continue;
-   const id=tileId(point[0],point[1],this.tileSize);
-   if(!this.available.has(id)||this.loaded.has(id)||this.queued.has(id)||
-      (this.failedUntil.get(id)??0)>Date.now())continue;
+   const staticId=tileId(point[0],point[1],this.tileSize);
+   const id=this.requestableStatic(staticId)?staticId:this.initialized?'local:'+localRegionId(point):'';
+   if(!id||!this.canRequest(id))continue;
    // If optional work filled the tiny iOS queue, replace a speculative tile,
    // but do not cancel an active in-flight request or another depot request.
    if(this.queue.length>=MAX_PENDING_TILES){
@@ -242,14 +301,14 @@ export class RoadNetworkManager {
    for(let j=1;j<=steps;j++)points.push([a[0]+(b[0]-a[0])*j/steps,a[1]+(b[1]-a[1])*j/steps]);}
   this.consider(points);
  }
- consider(points:Point[]){if(this.disposed||!this.canLoadAdditionalRoads())return;
+ consider(points:Point[]){if(this.disposed||this.initializing||!this.canLoadAdditionalRoads())return;
   if(typeof document!=='undefined'&&document.visibilityState==='hidden')return;
   const now=Date.now();
   for(const p of points){if(this.queue.length>=MAX_PENDING_TILES)break;
    if(!Number.isFinite(p[0])||!Number.isFinite(p[1]))continue;
    for(const id of this.idsNear(p,PREFETCH_METERS)){
     if(this.queue.length>=MAX_PENDING_TILES)break;
-    if(!this.available.has(id)||this.loaded.has(id)||this.queued.has(id)||(this.failedUntil.get(id)??0)>now)continue;
+    if(!this.requestableStatic(id)||this.loaded.has(id)||this.queued.has(id)||(this.failedUntil.get(id)??0)>now)continue;
     this.queued.add(id);this.queue.push(id);
     this.priority.set(id,this.tileDistance(id,p));
    }
@@ -329,7 +388,7 @@ export class RoadNetworkManager {
   return applied;
  }
  private async load(id:string,supplied?:RoadSegment[]){if(this.loaded.has(id)||this.disposed)return;
-  const fetchStarted=performance.now();const roads=supplied??await loadRoadTile(id);diagnostic('roads:tile',`loaded segments=${roads.length} parseMs=${Math.round(performance.now()-fetchStarted)} queued=${this.queue.length}`);if(this.disposed)return;
+  const fetchStarted=performance.now();const roads=supplied??(id.startsWith('local:')?await loadLocalRoadRegionById(id.slice(6)):await loadRoadTile(id));diagnostic('roads:tile',`loaded segments=${roads.length} parseMs=${Math.round(performance.now()-fetchStarted)} queued=${this.queue.length}`);if(this.disposed)return;
   if(IOS_REDUCED_MEMORY){
    // The tile parser already runs in its own worker. Avoid creating another
    // large structured-clone graph delta on Safari; merge in short UI slices.
@@ -359,7 +418,7 @@ export class RoadNetworkManager {
   }
   diagnostic('roads:apply',`elapsedMs=${Math.round(performance.now()-applyStarted)} cpuMs=${Math.round(applyCpuMs)} yields=${applyYields} nodes=${delta.nodes.length} edgeGroups=${delta.edges.length}`);this.edgeTotal+=delta.count;
   }
-  this.loaded.add(id);this.scheduleGraphPublish();
+  this.loaded.add(id);
   // A tile already in flight may cross the mobile budget by one tile; after
   // its current routes are safely synced, stop any queued speculative tiles.
   if(!this.canLoadAdditionalRoads())diagnostic('roads:ios-budget-applied',
@@ -372,6 +431,7 @@ export class RoadNetworkManager {
    diagnostic('roads:dispatch-sync',`ackMs=${Math.round(performance.now()-syncStarted)} segments=${roads.length}`);
   // The routing graph and dispatch worker now own the data; discard the duplicate parsed array.
   releaseRoadTile(id);
+  this.scheduleGraphPublish();
  }
  dispose(){this.disposed=true;if(this.backgroundTimer!==null){clearTimeout(this.backgroundTimer);this.backgroundTimer=null;}this.priority.clear();this.graphWorker?.terminate();this.graphWorker=null;for(const request of this.workerRequests.values())request.reject(new Error('Road network disposed'));this.workerRequests.clear();if(this.publishTimer!==null){clearTimeout(this.publishTimer);this.publishTimer=null;}this.queue.length=0;this.queued.clear();this.failedUntil.clear();}
 }

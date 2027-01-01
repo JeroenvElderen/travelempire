@@ -132,6 +132,17 @@ const navigation=[{name:"World",icon:MapIcon},{name:"Fleet",icon:CarFront},{name
 type Page=(typeof navigation)[number]['name'];
 type RecoveryJob={truck:Taxi;targetId:string;phase:'pickup'|'transport'|'return';destination:[number,number];purpose:'fuel'|'service'|'depot';atDepot:boolean};
 
+// Starter vehicles must use a real outgoing general-access road, never a
+// taxi-only link or an unreachable one-way endpoint.
+function nearestLegalLaunch(graph:RoadGraph,hq:[number,number]):string{
+ let best='',distance=500;
+ for(const id of graph.nodeKeys){
+  const pos=graph.nodes.get(id);if(!pos)continue;
+  const d=meters(pos,hq);
+  if(d<=distance&&graph.edges.get(id)?.some(e=>e.meters>0&&!e.taxiOnly)){distance=d;best=id;}
+ }
+ return best;
+}
 export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
  const [page,setPage]=useState<Page>(startNewGame?'Company':'World');const pageRef=useRef(page);pageRef.current=page;const [consoleOpen,setConsoleOpen]=useState(false);const [consoleMode,setConsoleMode]=useState<'general'|'financial'>('general');const [sidebarCollapsed,setSidebarCollapsed]=useState(()=>{try{return localStorage.getItem('travelempire.sidebar.collapsed')==='true'}catch{return false}});useEffect(()=>{try{localStorage.setItem('travelempire.sidebar.collapsed',String(sidebarCollapsed))}catch{}},[sidebarCollapsed]);const [drawerOpen,setDrawerOpen]=useState(false);const [layersToggleToken,setLayersToggleToken]=useState(0);const [company,setCompany]=useState<Company|null>(loadCompany);const [selection,setSelection]=useState<Headquarters|null>(null);const [selecting,setSelecting]=useState(false);const [showSetup,setShowSetup]=useState(startNewGame);const [placingDepot,setPlacingDepot]=useState(false);const [placingHotelLand,setPlacingHotelLand]=useState(false);
  const [hotelPlotSize,setHotelPlotSize]=useState<HotelPlotSize>({width:24,height:16});
@@ -2230,16 +2241,16 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
  useEffect(()=>{
   if(!company||!graph||fleet.taxis.length===0||(fleet.exploredEdgeIds?.length??0)>0)return;
   const hq:[number,number]=[company.headquarters.lng,company.headquarters.lat];
-  const node=nearest(graph,hq),position=graph.nodes.get(node);
+  const node=nearestLegalLaunch(graph,hq),position=graph.nodes.get(node);
   if(!position||meters(position,hq)>500)return;
-  const first=(graph.edges.get(node)??[]).find(e=>e.meters>0);
+  const first=(graph.edges.get(node)??[]).find(e=>e.meters>0&&!e.taxiOnly);
   if(!first)return;
   setFleet(old=>{
    if((old.exploredEdgeIds?.length??0)>0||old.taxis.length===0)return old;
    diagnostic('explorers:hq-seed',`road=${first.id}`);
    return {...old,exploredEdgeIds:[first.id]};
   });
- },[company?.id,graph,fleet.taxis.length,fleet.exploredEdgeIds?.length]);
+ },[company?.id,graph,roadGraphVersion,fleet.taxis.length,fleet.exploredEdgeIds?.length]);
  // Grant the initial fleet exactly once, after the headquarters road graph is ready.
  // Existing companies are untouched. Starter vehicles have no delivery timer or purchase charge.
  useEffect(()=>{
@@ -2247,7 +2258,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
   const key='travelempire.starterFleet.'+company.id;
   if(localStorage.getItem(key)!=='pending')return;
   const hq:[number,number]=[company.headquarters.lng,company.headquarters.lat];
-  const node=nearest(graph,hq);if(!node)return;
+  const node=nearestLegalLaunch(graph,hq);if(!node)return;
   const position=graph.nodes.get(node);if(!position||meters(position,hq)>500)return;
   const launchRoad=(graph.edges.get(node)??[]).find(e=>e.meters>0&&!e.taxiOnly);
   if(!launchRoad)return;
@@ -2259,7 +2270,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
   const current=loadFleet(company.id);
   if(current.taxis.length===0){const seeded=[...new Set([...(current.exploredEdgeIds??[]),launchRoad.id])];const updated={...current,taxis:[taxi,...explorers],drivers:[...(current.drivers??[]),driver],exploredEdgeIds:seeded};saveFleet(company.id,{...updated,exploredEdgeIds:[]});fleetSaveRef.current=updated;discoveredCacheRef.current={ids:seeded,set:new Set(seeded)};setFleet(updated);void writeExploration(company.id,{ids:[launchRoad.id],segments:{}}).catch(error=>diagnostic('explorers:initial-seed-save-failed',String(error)));diagnostic('explorers:initial-launch',`road=${launchRoad.id} vehicles=${explorers.length}`);}
   localStorage.setItem(key,'done');
- },[company?.id,graph]);
+ },[company?.id,graph,roadGraphVersion]);
  // Five specialists are free and always start at a purple-discovered node.
  // Existing companies receive the same five free specialists without
  // losing their saved vehicles, discovered roads, ferries or finances.
