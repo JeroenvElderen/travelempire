@@ -19,7 +19,7 @@ self.onmessage=(event:MessageEvent<{id:number;roads:RoadSegment[]}>)=>{
   if(!nodes.has(b))nodes.set(b,road.coordinates[1]);
   const add=(from:string,to:string)=>{
    let links=edges.get(from);if(!links){links=[];edges.set(from,links)}
-   links.push({to,meters:road.length,id:road.id,speedKph:hardcodedRoadSpeedKph(road.highway),highway:road.highway,
+   links.push({to,meters:road.length,id:road.id,speedKph:importedRoadSpeedKph(road,from===a),highway:road.highway,
     layer:road.layer,bridge:road.bridge,tunnel:road.tunnel,level:road.level,taxiOnly:road.taxiOnly});
   };
   if(road.oneway!==-1)add(a,b);
