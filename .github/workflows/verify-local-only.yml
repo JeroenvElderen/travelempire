@@ -15,6 +15,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: npm test -- src/data/osmRoadSource.test.ts src/data/roadNetworkManager.test.ts src/data/roadMemoryPolicy.test.ts src/components/roadDiscoveryColors.test.ts src/components/purpleRoadDiff.test.ts src/gameRestart.test.ts src/simulation/specialistExplorers.test.ts src/simulation/specialistAccess.test.ts src/simulation/explorerAutopilotPhase1.test.ts src/maritime/explorerPassengerFerry.test.ts src/simulation/taxiDiscovery.test.ts
+      - run: npm test -- src/data/osmRoadSource.test.ts src/data/roadNetworkManager.test.ts src/data/roadMemoryPolicy.test.ts src/components/roadDiscoveryColors.test.ts src/components/purpleRoadDiff.test.ts src/gameRestart.test.ts src/simulation/specialistExplorers.test.ts src/simulation/specialistAccess.test.ts src/simulation/explorerAutopilotPhase1.test.ts src/maritime/explorerPassengerFerry.test.ts src/simulation/taxiDiscovery.test.ts src/simulation/roundaboutTransit.test.ts
       - name: Full regression suite
         run: npm test

@@ -36,12 +36,14 @@ describe('strict roundabout and one-way return exceptions',()=>{
    to:'C',nodes:['A','B','C'],ids:['ring-ab','ring-bc'],meters:66
   });
  });
- it('unlocks a road specialist through a verified roundabout but not an open red street',()=>{
+ it('does not apply role locks; the directed roundabout validator still rejects open red streets',()=>{
   const purpleNodes=new Set(['P','A']);
   const permitted=unlockedSpecialistRoles(testNetwork(),purpleNodes,purple,new Set());
   expect(permitted.has('secondary')).toBe(true);
-  const blocked=unlockedSpecialistRoles(testNetwork(false),purpleNodes,purple,new Set());
-  expect(blocked.has('secondary')).toBe(false);
+  const open=unlockedSpecialistRoles(testNetwork(false),purpleNodes,purple,new Set());
+  expect(open.has('secondary')).toBe(true);
+  expect(roundaboutBridges(testNetwork(false),'A',purple)).toEqual([]);
+  expect(planReachableExplorerRoad(testNetwork(false),'P',purple,discovered,new Set(),new Set(),'balanced').route).toBeNull();
  });
  it('permits the short closed ring but never marks the wrong class purple',()=>{
   const result=planReachableExplorerRoad(testNetwork(),'P',purple,
