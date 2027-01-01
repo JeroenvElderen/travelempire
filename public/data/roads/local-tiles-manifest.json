@@ -3,9 +3,28 @@
   "tileSize": 0.1,
   "tiles": {
     "237_379": {
-      "file": "starter-237_379.v2.jsonl.gz",
-      "edges": 1012,
-      "partial": true
+      "file": "athens-237_379.v2.jsonl.gz",
+      "edges": 73225
+    },
+    "236_379": {
+      "file": "athens-236_379.v2.jsonl.gz",
+      "edges": 51340
+    },
+    "236_380": {
+      "file": "athens-236_380.v2.jsonl.gz",
+      "edges": 46671
+    },
+    "237_380": {
+      "file": "athens-237_380.v2.jsonl.gz",
+      "edges": 81772
+    },
+    "238_379": {
+      "file": "athens-238_379.v2.jsonl.gz",
+      "edges": 35627
+    },
+    "238_380": {
+      "file": "athens-238_380.v2.jsonl.gz",
+      "edges": 61272
     }
   }
 }
