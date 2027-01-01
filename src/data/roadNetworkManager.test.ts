@@ -86,3 +86,51 @@ describe('live real street coverage when the original archive is missing',()=>{
   manager.dispose();
  });
 });
+
+describe('continuous live route streaming and queue priority',()=>{
+ function live(){
+  const {manager,state}=harness();
+  const extended=state as LoaderHarness&{initialized:boolean;completeAvailable:Set<string>;priority:Map<string,number>;coverageCounts:Map<string,number>};
+  extended.initialized=true;extended.completeAvailable=new Set();
+  return {manager,state:extended};
+ }
+ it('promotes an already queued viewport cell when a vehicle needs it',()=>{
+  const {manager,state}=live(),p:[number,number]=[23.701,37.971];
+  const id='local:'+localRegionId(p);
+  manager.considerViewport(23.699,23.703,37.969,37.973);
+  expect(state.queued.has(id)).toBe(true);
+  expect(state.priority.get(id)).toBeGreaterThan(0);
+  manager.considerEssentialLocations([p]);
+  expect(state.priority.get(id)).toBeLessThan(0);
+  expect(state.queue[0]).toBe(id);
+  expect(state.queue.filter(k=>k===id)).toHaveLength(1);
+  manager.dispose();
+ });
+ it('loads live cells along an actual upcoming route outside the bundled archive',()=>{
+  const {manager,state}=live();
+  expect(manager.considerRoute([[.001,.001],[.06,.001]])).toBeGreaterThan(0);
+  expect(state.queue).toContain('local:0_0');
+  expect(state.queue).toContain('local:1_0');
+  expect(state.queue).toContain('local:2_0');
+  expect(state.queue.every(k=>k.startsWith('local:'))).toBe(true);
+  manager.dispose();
+ });
+ it('requests a live fallback when a saved edge is missing from an older loaded static package',()=>{
+  const {manager,state}=live();
+  state.available.add('0_0');state.completeAvailable.add('0_0');state.loaded.add('0_0');
+  manager.considerRoute([[.001,.001],[.002,.001]],['10:1:2']);
+  expect(state.queue).toContain('local:0_0');
+  expect(state.priority.get('local:0_0')).toBeLessThan(0);
+  manager.dispose();
+ });
+ it('expands beyond the original cross of five loaded live cells and does not expand from an empty ocean tile',()=>{
+  const {manager,state}=live();
+  for(const id of ['0_0','1_0','-1_0','0_1','0_-1'])state.loaded.add('local:'+id);
+  expect(manager.considerExplorerExpansion([[.01,.01]])).toBe(1);
+  expect(state.queue[0]).not.toMatch(/^local:(0_0|1_0|-1_0|0_1|0_-1)$/);
+  manager.dispose();
+  const empty=live();empty.state.loaded.add('local:0_0');empty.state.coverageCounts.set('local:0_0',0);
+  expect(empty.manager.considerExplorerExpansion([[.01,.01]])).toBe(0);
+  empty.manager.dispose();
+ });
+});

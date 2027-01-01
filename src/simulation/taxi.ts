@@ -115,6 +115,8 @@ export type Taxi = {
   escapeTransitEdgeIds?: string[];
   /** Worker explicitly rejected a disconnected or invalid legacy route. */
   routeInvalid?:boolean;
+  /** Keep a saved journey paused at its true position until its OSM edge arrives. */
+  waitingForRoadData?:boolean;
   speedKph?: number;
 
   // Dealership vehicle information
@@ -1178,18 +1180,36 @@ export async function dispatchScout(
 const clamp=(value:number,low:number,high:number)=>Math.max(low,Math.min(high,value));
 // Road graphs are keyed by OSM node IDs, not coordinate strings.
 // Cache an edge-ID speed index per graph snapshot to avoid O(E) work per frame.
-const roadSpeedIndex=new WeakMap<RoadGraph,Map<string,number>>();
+const roadSpeedIndex=new WeakMap<RoadGraph,{nodes:number;groups:number;speeds:Map<string,number>}>();
+const realRoadId=(id:string)=>/^\d+:\d+:\d+$/.test(id);
+function loadedOSMEdge(graph:RoadGraph,id:string){
+ if(!realRoadId(id))return undefined;
+ const [,a,b]=id.split(':');
+ if(!graph.nodes.has(a)||!graph.nodes.has(b))return undefined;
+ return (graph.edges.get(a)??[]).find(e=>e.id===id&&e.to===b)||
+  (graph.edges.get(b)??[]).find(e=>e.id===id&&e.to===a);
+}
+export function roadSegmentLoaded(graph:RoadGraph,id:string):boolean{
+ // Older synthetic/non-OSM test and special-purpose paths retain existing handling.
+ return !realRoadId(id)||!!loadedOSMEdge(graph,id);
+}
 export function speedForEdge(graph:RoadGraph,id:string|undefined):number{
  if(!id)return 50;
+ const actual=loadedOSMEdge(graph,id);
+ if(actual)return actual.speedKph;
+ if(realRoadId(id))return 50;
+ // The graph is append-only during tile streaming. Rebuild the legacy
+ // edge-ID index when its shape changes, not for each vehicle tick.
  let index=roadSpeedIndex.get(graph);
- if(!index){
-  index=new Map<string,number>();
-  for(const links of graph.edges.values())for(const edge of links)index.set(edge.id,edge.speedKph);
+ if(!index||index.nodes!==graph.nodeKeys.length||index.groups!==graph.edges.size){
+  const speeds=new Map<string,number>();
+  for(const links of graph.edges.values())for(const edge of links)speeds.set(edge.id,edge.speedKph);
+  index={nodes:graph.nodeKeys.length,groups:graph.edges.size,speeds};
   roadSpeedIndex.set(graph,index);
  }
- return index.get(id)??50;
+ return index.speeds.get(id)??50;
 }
-export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=trafficGameTime()):{taxi:Taxi;crossed:string[];distanceMeters:number;blockedTurn?:boolean}{
+export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=trafficGameTime()):{taxi:Taxi;crossed:string[];distanceMeters:number;blockedTurn?:boolean;waitingForRoadData?:boolean}{
  if(taxi.status==='IDLE'||taxi.path.length<2||!Number.isFinite(realSeconds)||realSeconds<=0)return{taxi,crossed:[],distanceMeters:0};
  const t={...taxi};
  const crossed:string[]=[];
@@ -1201,10 +1221,16 @@ export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=
  let time=realSeconds*GAME_SPEED;
  while(time>0.00001&&t.leg<t.path.length-1){
   const a=t.path[t.leg],b=t.path[t.leg+1];
+  const activeId=t.edgeIds[t.leg]??'';
+  if(!roadSegmentLoaded(graph,activeId)){
+   t.speedKph=0;t.waitingForRoadData=true;
+   return {taxi:t,crossed,distanceMeters,waitingForRoadData:true};
+  }
+  t.waitingForRoadData=undefined;
   if(t.distanceIntoLeg<=.01){
    const incoming=vehicleRoadApproach(graph,t);
    const next=directedRoadLeg(graph,t.edgeIds[t.leg]??'',a,b);
-   const realId=/^\d+:\d+:\d+$/.test(t.edgeIds[t.leg]??'');
+   const realId=realRoadId(activeId);
    if((realId&&!next)||next&&incoming&&(incoming.toNode!==next.fromNode||
     forbiddenRoadTurn(graph,incoming.fromNode,incoming.toNode,next.toNode,undefined,!t.kind||t.kind==='taxi',next.edgeId,incoming.edgeId))){
     t.speedKph=0;return {taxi:t,crossed,distanceMeters,blockedTurn:true};
@@ -1271,6 +1297,9 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
   // meter when a route exceeds its original estimated distance.
   ...(taxi.status==='TO_DROPOFF'?{jobDrivenMeters:
    Math.max(0,(taxi.jobDrivenMeters??0)+advanced.distanceMeters)}:{})};
+ // Missing streamed coverage is not an illegal turn: preserve the entire
+ // route, current distance and job. Do not fabricate discovery or a fare.
+ if(advanced.waitingForRoadData)return {taxi:t,earned:0,finished:false,discovered:newlyDiscovered,distanceMeters:advanced.distanceMeters};
  // Final movement guard: saved or asynchronous routes must not perform an
  // illegal reversal even if they escaped the current dispatch validator.
  if(advanced.blockedTurn){

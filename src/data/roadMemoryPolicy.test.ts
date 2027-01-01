@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {dispatchAllowed,graphMemoryLimitReached,isIOSWebKit,
  IOS_MAX_ROAD_EDGES,IOS_MAX_ROAD_NODES,IOS_ESSENTIAL_ROAD_EDGE_LIMIT,IOS_ESSENTIAL_ROAD_NODE_LIMIT,
- roadTileBudgetAvailable,IOS_DISPATCH_INTERVAL_MS,
+ roadTileBudgetAvailable,roadTileFitsBudget,IOS_DISPATCH_INTERVAL_MS,
  IOS_BACKGROUND_TILE_DELAY_MS} from './roadMemoryPolicy';
 
 describe('mobile Safari stability budget',()=>{
@@ -35,4 +35,11 @@ describe('mobile Safari stability budget',()=>{
   expect(dispatchAllowed(true,true,true)).toBe(false);
   expect(dispatchAllowed(true,false,false)).toBe(false);
  });
+});
+
+it('preflights the entire incoming mobile tile before merging',()=>{
+ expect(roadTileFitsBudget(true,IOS_ESSENTIAL_ROAD_EDGE_LIMIT-5,IOS_ESSENTIAL_ROAD_NODE_LIMIT-5,5,5)).toBe(true);
+ expect(roadTileFitsBudget(true,IOS_ESSENTIAL_ROAD_EDGE_LIMIT-5,0,6,0)).toBe(false);
+ expect(roadTileFitsBudget(true,0,IOS_ESSENTIAL_ROAD_NODE_LIMIT-5,0,6)).toBe(false);
+ expect(roadTileFitsBudget(false,900000,900000,100000,100000)).toBe(true);
 });

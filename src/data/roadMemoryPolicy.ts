@@ -43,3 +43,9 @@ export function roadTileBudgetAvailable(
 export function dispatchAllowed(visible:boolean,ready:boolean,busy:boolean):boolean{
  return visible&&ready&&!busy;
 }
+
+/** Preflight the exact added counts before mutating any graph. One dense
+ * static tile must not overflow the hard Safari reserve mid-merge. */
+export function roadTileFitsBudget(isMobile:boolean,roadEdges:number,roadNodes:number,addedEdges:number,addedNodes:number):boolean{
+ return !isMobile||(roadEdges+addedEdges<=IOS_ESSENTIAL_ROAD_EDGE_LIMIT&&roadNodes+addedNodes<=IOS_ESSENTIAL_ROAD_NODE_LIMIT);
+}

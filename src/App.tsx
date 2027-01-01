@@ -1126,7 +1126,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
        // road is still present locally, never stop a moving explorer merely
        // because a worker snapshot temporarily lacks that road ID.
        const activeRoadId=t.edgeIds[t.leg];
-       if(!assigned.routeInvalid&&activeRoadId&&roadLengthByIdRef.current.has(activeRoadId))return t;
+       if(!assigned.routeInvalid&&activeRoadId&&(t.waitingForRoadData||roadLengthByIdRef.current.has(activeRoadId)))return t;
        if(t.distanceIntoLeg>0.01&&activeRoadId&&roadLengthByIdRef.current.has(activeRoadId)){
         return {...t,path:t.path.slice(0,t.leg+2),edgeIds:t.edgeIds.slice(0,t.leg+1),explorationStopPending:true};
        }
@@ -1351,36 +1351,21 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
     // can receive its missing starter explorers after the local tiles load.
     ...(company.depots??[]).map(d=>[d.lng,d.lat] as [number,number]),
    ];
-   for(const taxi of taxisRef.current){
-     if(taxi.ferryTrip?.stage==='sailing')continue;
-     positions.push(taxi.position);
-     if(taxi.pickup)positions.push(taxi.pickup);
-     if(taxi.dropoff)positions.push(taxi.dropoff);
-     // Look ahead along an active journey so the next package loads before arrival.
-     // Sample the path to avoid thousands of boundary checks every tick.
-     if(taxi.path?.length){
-       // Proactively request every road package intersecting the upcoming journey.
-       // The manager samples long segments to avoid missing narrow regions.
-       // Prefetch the next section rather than queueing an entire cross-country route.
-       networkRef.current?.considerRoute(taxi.path.slice(Math.max(0,taxi.leg),Math.max(0,taxi.leg)+60));
-       const start=Math.max(0,Math.min(taxi.leg,taxi.path.length-1));
-       const end=Math.min(taxi.path.length,start+160);
-       const stride=Math.max(1,Math.ceil((end-start)/24));
-       for(let i=start;i<end;i+=stride)positions.push(taxi.path[i]);
-       positions.push(taxi.path[end-1]);
-     }
-   }
-   // Essential direct depot/vehicle tiles are allowed within a reserved,
-   // bounded memory margin even after speculative expansion is paused.
-   // Do these first so island depots don't get starved by the HQ frontier.
-   networkRef.current?.considerEssentialLocations([
+   const manager=networkRef.current;
+   // Actual positions take priority over map viewing and future endpoints.
+   const groundVehicles=taxisRef.current.filter(t=>!t.ferryTrip||t.ferryTrip.stage==='boarding');
+   manager?.considerEssentialLocations([
+    ...groundVehicles.map(t=>t.position),
     ...(company.depots??[]).map(d=>[d.lng,d.lat] as [number,number]),
-    ...taxisRef.current.filter(t=>!t.ferryTrip&&
-     (t.kind==='explorer'&&(t.status==='IDLE'||t.status==='PAUSED')||
-      (!t.kind||t.kind==='taxi')&&t.status==='IDLE'))
-     .map(t=>t.position),
    ]);
-   networkRef.current?.consider(positions);
+   for(const taxi of groundVehicles){
+    positions.push(taxi.position);
+    if(taxi.path?.length>1&&taxi.leg<taxi.path.length-1){
+     const start=Math.max(0,taxi.leg),end=Math.min(taxi.path.length,start+513);
+     manager?.considerRoute([taxi.position,...taxi.path.slice(start+1,end)],taxi.edgeIds.slice(start,end-1));
+    }
+   }
+   manager?.consider(positions);
    // Load neighbouring road packages even when an explorer is stationary.
    // Otherwise the loaded graph ends at its current tile and the planner
    // cannot find a legal frontier in the next one. Use idle scouts first;
@@ -1426,10 +1411,9 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
      }
     }
    }
-   const manager=networkRef.current;
    if(manager)setRoadDiagnostics({queued:manager.queuedCount,edges:manager.edgeCount,workerEdges:workerRoadCountRef.current});
   };
-  check();const timer=window.setInterval(check,12000);
+  check();const timer=window.setInterval(check,8000);
   return()=>window.clearInterval(timer);
  },[company?.id,graph]);
  useEffect(()=>{setFleet(company?universalFleet(loadFleet(company.id)):{taxis:[],revenue:0,completed:0});setFleetLoadedFor(company?.id);queueRef.current=[];discoveredCacheRef.current=null;setMissionQueue([]);lastMissionAt.current=0},[company?.id]);

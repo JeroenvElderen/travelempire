@@ -4,6 +4,7 @@ export type VehicleActivity={icon:string;label:string};
 
 /** Pure status mapping; badges update on simulation ticks, not animation frames. */
 export function vehicleActivity(t:Taxi):VehicleActivity{
+ if(t.waitingForRoadData&&t.path?.length>1&&t.status!=='IDLE'&&t.status!=='PAUSED')return {icon:'🗺️',label:'Waiting for road data'};
  if(t.ferryTrip?.stage==='boarding')return {icon:'⚓',label:'Driving to ferry terminal'};
  if(t.ferryTrip?.stage==='waiting')return {icon:'⛴️',label:'Waiting at harbour for scheduled ferry'};
  if(t.ferryTrip?.stage==='sailing')return {icon:'⛴️',label:'Travelling aboard ferry'};

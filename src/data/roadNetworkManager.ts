@@ -1,4 +1,6 @@
-import {loadStaticTurnRestrictions,loadLocalRoadRegionById,localRegionId,localRegionCenter,localRegionBounds,localRegionIdsForBounds} from './osmRoadSource';
+import {connectedCoverageFrontier,routeCoverageCells,validWorldPoint} from './roadCoverage';
+import {roadSegmentLoaded} from '../simulation/taxi';
+import {loadStaticTurnRestrictions,loadLocalRoadRegionById,localRegionId,localRegionCenter,localRegionBounds,localRegionIdsForBounds,LOCAL_REGION_SIZE} from './osmRoadSource';
 import {mergeRoadTurnRestrictions} from '../simulation/roadTurnRules';
 import type {RoadTurnRestriction} from './osmTurnRestrictions';
 import {diagnostic} from '../frontendDiagnostics';
@@ -7,7 +9,7 @@ import {loadRoadTile,releaseRoadTile,roadTileManifest,tileId,type RoadSegment} f
 import type {Point,RoadGraph} from '../simulation/taxi';
 import type {FerryNetwork} from '../maritime/ferries';
 import {connectFerryTerminals,type FerryConnectionResult} from '../maritime/roadConnections';
-import {isIOSWebKit,roadTileBudgetAvailable,IOS_BACKGROUND_TILE_DELAY_MS} from './roadMemoryPolicy';
+import {isIOSWebKit,roadTileBudgetAvailable,roadTileFitsBudget,IOS_BACKGROUND_TILE_DELAY_MS} from './roadMemoryPolicy';
 const IOS_REDUCED_MEMORY=typeof navigator!=='undefined'&&isIOSWebKit(navigator.userAgent);
 const PREFETCH_METERS=IOS_REDUCED_MEMORY?1800:6000;
 const BACKGROUND_TILE_DELAY_MS=IOS_REDUCED_MEMORY?IOS_BACKGROUND_TILE_DELAY_MS:350;
@@ -28,7 +30,9 @@ const MAX_PENDING_TILES=IOS_REDUCED_MEMORY?3:32; // Bound speculative prefetch w
 export class RoadNetworkManager {
  private loaded=new Set<string>();private queued=new Set<string>();private queue:string[]=[];
  private priority=new Map<string,number>();private backgroundTimer:ReturnType<typeof setTimeout>|null=null;
- private failedUntil=new Map<string,number>();
+ private failedUntil=new Map<string,number>();private failures=new Map<string,number>();
+ private coverageCounts=new Map<string,number>();private oversizedStatic=new Set<string>();
+ private essentialCursor=0;
  private graphWorker:Worker|null=null;private workerSequence=0;
  private workerRequests=new Map<number,{resolve:(delta:GraphDelta)=>void;reject:(error:Error)=>void}>();
  private inFlight=0;private disposed=false;private tileSize=0.1;private available=new Set<string>();
@@ -134,7 +138,7 @@ export class RoadNetworkManager {
   return !this.loaded.has(id)&&!this.queued.has(id)&&(this.failedUntil.get(id)??0)<=Date.now();
  }
  private hasCompleteTile(id:string):boolean{
-  return this.completeAvailable.has(id)&&(this.failedUntil.get(id)??0)<=Date.now();
+  return this.completeAvailable.has(id)&&!this.oversizedStatic.has(id)&&(this.failedUntil.get(id)??0)<=Date.now();
  }
  private useLiveRegion(id:string):boolean{
   if(!this.initialized)return false;
@@ -145,6 +149,28 @@ export class RoadNetworkManager {
  private requestableStatic(id:string):boolean{
   return this.available.has(id)&&(!this.initialized||this.hasCompleteTile(id));
  }
+ private dataIdAt(point:Point):string{
+  const id=tileId(point[0],point[1],this.tileSize);
+  return this.requestableStatic(id)?id:this.initialized?'local:'+localRegionId(point):'';
+ }
+ /** One deduplicated priority queue. Already queued optional requests can
+  * be promoted in place; essential/route work may displace worse work. */
+ private enqueue(id:string,priority:number):boolean{
+  if(!id||this.loaded.has(id)||(this.failedUntil.get(id)??0)>Date.now())return false;
+  if(this.queued.has(id)){
+   if(this.priority.has(id)&&priority<(this.priority.get(id)??Infinity))this.priority.set(id,priority);
+   return false;
+  }
+  if(this.queue.length>=MAX_PENDING_TILES){
+   let worst=-1;
+   for(let i=0;i<this.queue.length;i++)if((this.priority.get(this.queue[i])??Infinity)>=0&&
+    (worst<0||(this.priority.get(this.queue[i])??Infinity)>(this.priority.get(this.queue[worst])??Infinity)))worst=i;
+   if(worst<0||(this.priority.get(this.queue[worst])??Infinity)<=priority)return false;
+   const removed=this.queue.splice(worst,1)[0];this.queued.delete(removed);this.priority.delete(removed);
+  }
+  this.queue.push(id);this.queued.add(id);this.priority.set(id,priority);return true;
+ }
+ private flushQueue(){this.queue.sort((a,b)=>(this.priority.get(a)??Infinity)-(this.priority.get(b)??Infinity));this.pump();}
  private tileDistance(id:string,p:Point):number{const [x,y]=id.split('_').map(Number);return Math.hypot((x+.5)*this.tileSize-p[0],((y+.5)*this.tileSize-p[1])*Math.cos(p[1]*Math.PI/180));}
  private idsNear(p:Point,radius:number):string[]{
   const dy=radius/111320,dx=radius/(111320*Math.max(.15,Math.cos(p[1]*Math.PI/180)));
@@ -186,11 +212,7 @@ export class RoadNetworkManager {
   choices.sort((a,b)=>a.distance-b.distance);
   const capacity=Math.max(0,MAX_PENDING_TILES-this.queue.length);
   const selected=choices.slice(0,Math.min(IOS_REDUCED_MEMORY?2:8,capacity));
-  for(const {id,distance} of selected){this.queued.add(id);this.queue.push(id);
-   // Viewer geometry is requested on demand, without displacing routes
-   // needed by actively moving vehicles.
-   this.priority.set(id,10+distance);
-  }
+  for(const {id,distance} of selected)this.enqueue(id,10+distance);
   if(selected.length){diagnostic('roads:viewport',`requested=${selected.length} candidates=${choices.length}`);
    this.queue.sort((a,b)=>(this.priority.get(a)??Infinity)-(this.priority.get(b)??Infinity));this.pump();}
  }
@@ -200,10 +222,10 @@ export class RoadNetworkManager {
   */
  considerHarbour(p:Point){
   if(this.disposed||this.initializing||!this.canLoadAdditionalRoads()||this.queue.length>=MAX_PENDING_TILES)return;
-  const staticId=tileId(p[0],p[1],this.tileSize);
-  const id=this.requestableStatic(staticId)?staticId:this.initialized?'local:'+localRegionId(p):'';
-  if(!id||!this.canRequest(id))return;
-  this.queued.add(id);this.queue.push(id);this.priority.set(id,5);
+  if(!validWorldPoint(p))return;
+  const id=this.dataIdAt(p);
+  if(!id)return;
+  this.enqueue(id,5);
   this.queue.sort((a,b)=>(this.priority.get(a)??Infinity)-(this.priority.get(b)??Infinity));
   this.pump();
  }
@@ -218,14 +240,15 @@ export class RoadNetworkManager {
   * ferry port or island cannot silently join the HQ road network.
   */
  considerExplorerExpansion(explorers:readonly Point[]):number{
-  if(this.disposed||this.initializing||!this.loaded.size||!explorers.length||!this.canLoadAdditionalRoads())return 0;
+  if(this.disposed||this.initializing||!this.loaded.size||!explorers.length||!this.canLoadAdditionalRoads()||
+   typeof document!=='undefined'&&document.visibilityState==='hidden')return 0;
   const capacity=Math.min(IOS_REDUCED_MEMORY?1:2,
    Math.max(0,MAX_PENDING_TILES-this.queue.length-this.inFlight));
   if(!capacity)return 0;
   const now=Date.now(),maxRing=IOS_REDUCED_MEMORY?5:7;
   const choices=new Map<string,{id:string;score:number}>();
   for(const point of explorers){
-   if(!Number.isFinite(point[0])||!Number.isFinite(point[1]))continue;
+   if(!validWorldPoint(point))continue;
    const cx=Math.floor(point[0]/this.tileSize),cy=Math.floor(point[1]/this.tileSize);
    // No countrywide scan: check at most 11×11 tile keys per mobile scout.
    for(let dy=-maxRing;dy<=maxRing;dy++)for(let dx=-maxRing;dx<=maxRing;dx++){
@@ -246,19 +269,23 @@ export class RoadNetworkManager {
     if(!existing||score<existing.score)choices.set(id,{id,score});
    }
   }
-  // Live coverage grows only around active scouts, one neighbouring cell
-  // at a time; it does not mark roads discovered or invent a connection.
+  // A stationary explorer can reach the next connected ring as coverage
+  // grows. Empty downloaded cells are terminal, not stepping stones.
   if(this.initialized){
    const liveChoices=new Map<string,{id:string;score:number}>();
    for(const point of explorers){
-    if(!point.every(Number.isFinite))continue;
-    const [x,y]=localRegionId(point).split('_').map(Number);
-    for(const [dx,dy] of [[0,0],[-1,0],[1,0],[0,-1],[0,1]]){
-     const cell=(x+dx)+'_'+(y+dy),id='local:'+cell;
-     if(!this.useLiveRegion(cell)||!this.canRequest(id))continue;
-     const center=localRegionCenter(cell);
-     if(center[0]<=-180||center[0]>=180||center[1]<=-90||center[1]>=90)continue;
-     const score=Math.hypot(center[0]-point[0],center[1]-point[1])*40;
+    if(!validWorldPoint(point))continue;
+    const origin=localRegionId(point);
+    const covered=(cell:string)=>{
+     const local='local:'+cell,center=localRegionCenter(cell);
+     if(this.loaded.has(local))return (this.coverageCounts.get(local)??1)>0;
+     const staticId=tileId(center[0],center[1],this.tileSize);
+     return this.loaded.has(staticId)&&this.hasCompleteTile(staticId)&&(this.coverageCounts.get(staticId)??1)>0;
+    };
+    for(const cell of connectedCoverageFrontier(origin,LOCAL_REGION_SIZE,covered,
+     cell=>this.useLiveRegion(cell)&&this.canRequest('local:'+cell),IOS_REDUCED_MEMORY?3:5)){
+     const id='local:'+cell,center=localRegionCenter(cell);
+     const score=Math.hypot((center[0]-point[0])*Math.cos(point[1]*Math.PI/180),center[1]-point[1])*40;
      if(score<(liveChoices.get(id)?.score??Infinity))liveChoices.set(id,{id,score});
     }
    }
@@ -267,8 +294,7 @@ export class RoadNetworkManager {
   }
   const selected=[...choices.values()].sort((a,b)=>a.score-b.score).slice(0,capacity);
   for(const {id,score} of selected){
-   this.queued.add(id);this.queue.push(id);
-   this.priority.set(id,3+score);
+   this.enqueue(id,3+score);
   }
   if(selected.length){
    diagnostic('roads:explorer-expansion',
@@ -285,30 +311,18 @@ export class RoadNetworkManager {
   if(this.disposed||this.initializing||!this.canLoadAdditionalRoads(true))return 0;
   if(typeof document!=='undefined'&&document.visibilityState==='hidden')return 0;
   let added=0;
-  for(const point of points){
-   if(!Number.isFinite(point[0])||!Number.isFinite(point[1]))continue;
-   const staticId=tileId(point[0],point[1],this.tileSize);
-   const id=this.requestableStatic(staticId)?staticId:this.initialized?'local:'+localRegionId(point):'';
-   if(!id||!this.canRequest(id))continue;
-   // If optional work filled the tiny iOS queue, replace a speculative tile,
-   // but do not cancel an active in-flight request or another depot request.
-   if(this.queue.length>=MAX_PENDING_TILES){
-    let speculative=-1;
-    for(let i=this.queue.length-1;i>=0;i--){
-     if((this.priority.get(this.queue[i])??Infinity)>=0){
-      speculative=i;break;
-     }
-    }
-    if(speculative<0)break;
-    const discarded=this.queue.splice(speculative,1)[0];
-    this.queued.delete(discarded);this.priority.delete(discarded);
-   }
-   this.queued.add(id);this.queue.push(id);this.priority.set(id,-100+added);
-   added++;
-   // A few urgent tiles per interval avoid a 50-vehicle burst cloning
-   // dozens of large OSM packages at startup on Safari.
-   if(added>=2)break;
+  // A large fleet cannot monopolize the two urgent slots with the first
+  // depot or vehicle in the array forever.
+  const start=this.essentialCursor%Math.max(1,points.length);
+  for(let i=0;i<points.length;i++){
+   const point=points[(start+i)%points.length];
+   if(!validWorldPoint(point))continue;
+   const id=this.dataIdAt(point);
+   if(this.enqueue(id,-100+i/Math.max(1,points.length)))added++;
+   if(added>=2){this.essentialCursor=start+i+1;break;}
   }
+  // Promote existing queued work even when no new cell was added.
+  this.flushQueue();
   if(added){
    diagnostic('roads:essential-request',
     `tiles=${this.queue.filter(key=>(this.priority.get(key)??0)<0).join(',')} edges=${this.edgeTotal} nodes=${this.graph.nodeKeys.length}`);
@@ -318,30 +332,59 @@ export class RoadNetworkManager {
   return added;
  }
  considerPoint(p:Point){this.consider([p]);}
- considerRoute(path:Point[]){if(!path.length)return;const points:Point[]=[path[0]];
-  for(let i=1;i<path.length;i++){const a=path[i-1],b=path[i];const dx=(b[0]-a[0])*111320*Math.cos((a[1]+b[1])*Math.PI/360),dy=(b[1]-a[1])*111320;
-   const steps=Math.min(100,Math.max(1,Math.ceil(Math.hypot(dx,dy)/3000)));
-   for(let j=1;j<=steps;j++)points.push([a[0]+(b[0]-a[0])*j/steps,a[1]+(b[1]-a[1])*j/steps]);}
-  this.consider(points);
+ considerRoute(path:Point[],edgeIds?:readonly string[]):number{
+  if(this.disposed||this.initializing||!path.length||typeof document!=='undefined'&&document.visibilityState==='hidden')return 0;
+  const essential=this.canLoadAdditionalRoads(true),optional=this.canLoadAdditionalRoads();
+  if(!essential&&!optional)return 0;
+  let added=0;
+  // Load the actual active edge first. A saved OSM edge may not be present
+  // in an older complete package; then request its bounded live cells too.
+  if(essential&&edgeIds?.[0]&&path[1]&&!roadSegmentLoaded(this.graph,edgeIds[0])){
+   for(const cell of routeCoverageCells(path.slice(0,2),LOCAL_REGION_SIZE,6000,8)){
+    const center=localRegionCenter(cell),staticId=tileId(center[0],center[1],this.tileSize);
+    const staticWanted=this.requestableStatic(staticId)&&!this.loaded.has(staticId);
+    if(this.enqueue(staticWanted?staticId:'local:'+cell,-90+added))added++;
+    if(added>=2)break;
+   }
+  }
+  if(optional){
+   // Walk the exact upcoming corridor, including narrow cells between
+   // sparse path vertices. Prefer a complete package over its live cells.
+   const seen=new Set<string>();
+   for(const cell of routeCoverageCells(path,LOCAL_REGION_SIZE,IOS_REDUCED_MEMORY?3500:8000,IOS_REDUCED_MEMORY?16:40)){
+    const id=this.dataIdAt(localRegionCenter(cell));
+    if(!id||seen.has(id))continue;seen.add(id);
+    if(this.enqueue(id,.1+seen.size*.05))added++;
+    if(added>=(IOS_REDUCED_MEMORY?2:4))break;
+   }
+  }
+  this.flushQueue();return added;
  }
  consider(points:Point[]){if(this.disposed||this.initializing)return;
   if(typeof document!=='undefined'&&document.visibilityState==='hidden')return;
-  for(const p of points)if(p.every(Number.isFinite))this.requestTurnOverlay(tileId(p[0],p[1],this.tileSize));
+  for(const p of points)if(validWorldPoint(p))this.requestTurnOverlay(tileId(p[0],p[1],this.tileSize));
   if(!this.canLoadAdditionalRoads())return;
-  if(typeof document!=='undefined'&&document.visibilityState==='hidden')return;
-  const now=Date.now();
-  for(const p of points){if(this.queue.length>=MAX_PENDING_TILES)break;
-   if(!Number.isFinite(p[0])||!Number.isFinite(p[1]))continue;
-   for(const id of this.idsNear(p,PREFETCH_METERS)){
-    if(this.queue.length>=MAX_PENDING_TILES)break;
-    if(!this.requestableStatic(id)||this.loaded.has(id)||this.queued.has(id)||(this.failedUntil.get(id)??0)>now)continue;
-    this.queued.add(id);this.queue.push(id);
-    this.priority.set(id,this.tileDistance(id,p));
+  for(const p of points){
+   if(!validWorldPoint(p))continue;
+   const exact=this.dataIdAt(p);
+   if(exact)this.enqueue(exact,1);
+   // Fetch the real adjacent live cell before a moving vehicle reaches its
+   // boundary. Avoid queuing a viewport-sized set for every fleet tick.
+   if(this.initialized){
+    const liveBounds=localRegionBounds(localRegionId(p));
+    const dx=Math.cos(p[1]*Math.PI/180)*111320,dy=111320;
+    const probes:Point[]=[[liveBounds.west-.000001,p[1]],[liveBounds.east+.000001,p[1]],
+     [p[0],liveBounds.south-.000001],[p[0],liveBounds.north+.000001]];
+    const distances=[(p[0]-liveBounds.west)*dx,(liveBounds.east-p[0])*dx,(p[1]-liveBounds.south)*dy,(liveBounds.north-p[1])*dy];
+    for(const {point,distance} of probes.map((point,i)=>({point,distance:distances[i]})).sort((a,b)=>a.distance-b.distance).slice(0,2)){
+     if(distance>700||!validWorldPoint(point))continue;
+     const id=this.dataIdAt(point);if(id)this.enqueue(id,1.5+distance/1000);
+    }
    }
+   for(const id of this.idsNear(p,PREFETCH_METERS))if(this.requestableStatic(id))
+    this.enqueue(id,2+this.tileDistance(id,p));
   }
-  // Vehicle positions and HQ are processed first; distant ferry/prefetch tiles remain queued.
-  this.queue.sort((a,b)=>(this.priority.get(a)??Infinity)-(this.priority.get(b)??Infinity));
-  this.pump();
+  this.flushQueue();
  }
  private pump(){
   if(this.backgroundTimer!==null||this.disposed)return;
@@ -358,7 +401,8 @@ export class RoadNetworkManager {
    }
    this.inFlight++;
    void this.load(id).catch(e=>{
-    this.failedUntil.set(id,Date.now()+60000);
+    const attempts=(this.failures.get(id)??0)+1;this.failures.set(id,attempts);
+    this.failedUntil.set(id,Date.now()+Math.min(600000,60000*2**Math.min(4,attempts-1)));
     this.onError(`Road tile ${id}: ${String(e)}`);
    }).finally(()=>{
     this.queued.delete(id);this.inFlight--;
@@ -375,6 +419,23 @@ export class RoadNetworkManager {
   * delta, and retaining that worker's unbounded global road-ID Set.
   * Road tile IDs are globally unique by OSM segment midpoint tile.
   */
+ private async fitsMobileTile(roads:RoadSegment[]):Promise<boolean>{
+  // Fast conservative upper bound for most tiles. Count actual new
+  // nodes/segments only near the hard limit, yielding during dense scans.
+  if(roadTileFitsBudget(true,this.edgeTotal,this.graph.nodeKeys.length,roads.length,roads.length*2))return true;
+  const newNodes=new Set<string>(),newEdges=new Set<string>();
+  let sliceStarted=performance.now();
+  for(let i=0;i<roads.length;i++){
+   if(this.disposed)return false;
+   const r=roads[i],a=String(r.a),b=String(r.b);
+   if(r.coordinates?.length!==2||!Number.isFinite(r.length)||r.length<=0||
+    this.graph.edges.get(a)?.some(e=>e.id===r.id)||this.graph.edges.get(b)?.some(e=>e.id===r.id))continue;
+   newEdges.add(r.id);if(!this.graph.nodes.has(a))newNodes.add(a);if(!this.graph.nodes.has(b))newNodes.add(b);
+   if(!roadTileFitsBudget(true,this.edgeTotal,this.graph.nodeKeys.length,newEdges.size,newNodes.size))return false;
+   if(i%96===0&&performance.now()-sliceStarted>=MERGE_BUDGET_MS){await yieldToRenderer();sliceStarted=performance.now();}
+  }
+  return true;
+ }
  private async applyMobileRoads(roads:RoadSegment[]):Promise<number>{
   const seenInTile=new Set<string>();
   let applied=0,sliceStarted=performance.now(),yieldCount=0;
@@ -417,6 +478,14 @@ export class RoadNetworkManager {
  private async load(id:string,supplied?:RoadSegment[]){if(this.loaded.has(id)||this.disposed)return;
   const fetchStarted=performance.now();const roads=supplied??(id.startsWith('local:')?await loadLocalRoadRegionById(id.slice(6)):await loadRoadTile(id));diagnostic('roads:tile',`loaded segments=${roads.length} parseMs=${Math.round(performance.now()-fetchStarted)} queued=${this.queue.length}`);if(this.disposed)return;
   if(IOS_REDUCED_MEMORY){
+   if(!await this.fitsMobileTile(roads)){
+    releaseRoadTile(id);
+    if(this.disposed)return;
+    if(!id.startsWith('local:'))this.oversizedStatic.add(id);
+    else this.failedUntil.set(id,Date.now()+600000);
+    diagnostic('roads:mobile-tile-deferred',`tile=${id} edges=${roads.length}; preserve the hard graph budget`);
+    return;
+   }
    // The tile parser already runs in its own worker. Avoid creating another
    // large structured-clone graph delta on Safari; merge in short UI slices.
    const applied=await this.applyMobileRoads(roads);
@@ -446,9 +515,14 @@ export class RoadNetworkManager {
   }
   diagnostic('roads:apply',`elapsedMs=${Math.round(performance.now()-applyStarted)} cpuMs=${Math.round(applyCpuMs)} yields=${applyYields} nodes=${delta.nodes.length} edgeGroups=${delta.edges.length}`);this.edgeTotal+=delta.count;
   }
-  this.loaded.add(id);
-  // A tile already in flight may cross the mobile budget by one tile; after
-  // its current routes are safely synced, stop any queued speculative tiles.
+  this.loaded.add(id);this.failures.delete(id);this.failedUntil.delete(id);
+  if(id.startsWith('local:')){
+   const b=localRegionBounds(id.slice(6));
+   const productive=roads.some(r=>{const [a,c]=r.coordinates;return Math.min(a[0],c[0])<=b.east&&Math.max(a[0],c[0])>=b.west&&Math.min(a[1],c[1])<=b.north&&Math.max(a[1],c[1])>=b.south;});
+   this.coverageCounts.set(id,productive?roads.length:0);
+  }else this.coverageCounts.set(id,roads.length);
+  // The hard limit is checked before merge; stop speculative work when
+  // the existing soft budget is reached.
   if(!this.canLoadAdditionalRoads())diagnostic('roads:ios-budget-applied',
    `loadedTile=${id} edges=${this.edgeTotal} nodes=${this.graph.nodeKeys.length}`);
    // Backpressure: do not start another tile while the dispatch worker is
