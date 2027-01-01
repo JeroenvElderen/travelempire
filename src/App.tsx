@@ -376,6 +376,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
   let previous=performance.now();
   const timer=window.setInterval(()=>{
    const now=performance.now();const delay=now-previous-500;previous=now;
+   if(document.hidden)return;
    if(delay>250)diagnostic('main:heartbeat-gap',`delayMs=${Math.round(delay)} visibility=${document.visibilityState}`);
   },500);
   return()=>window.clearInterval(timer);
@@ -393,32 +394,15 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
    graphEnqueueRef.current=null;
   }
  },[graph]);
+ // The frontend diagnostics module already measures frame timing and long
+ // tasks. A second always-on RAF/observer adds work on mobile with no benefit.
  useEffect(()=>{
-  let previous=performance.now();let frame=0;let lastReport=previous;
-  let stopped=false;
-  const tick=(now:number)=>{
-   if(stopped)return;
-   const gap=now-previous;previous=now;
-   if(gap>250)diagnostic('main:raf-gap',`gapMs=${Math.round(gap)} visibility=${document.visibilityState}`);
-   frame++;
-   if(now-lastReport>=10000){
-    const memory=(performance as Performance & {memory?:{usedJSHeapSize:number;jsHeapSizeLimit:number}}).memory;
-    diagnostic('main:health',`frames=${frame} periodMs=${Math.round(now-lastReport)} heapMB=${memory?Math.round(memory.usedJSHeapSize/1048576):'unavailable'} heapLimitMB=${memory?Math.round(memory.jsHeapSizeLimit/1048576):'unavailable'} visibility=${document.visibilityState}`);
-    frame=0;lastReport=now;
-   }
-   requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-  const visibility=()=>diagnostic('main:visibility',`state=${document.visibilityState}`);
-  document.addEventListener('visibilitychange',visibility);
-  let observer:PerformanceObserver|undefined;
-  try{
-   observer=new PerformanceObserver(list=>{
-    for(const entry of list.getEntries())if(entry.duration>=100)diagnostic('main:long-task',`durationMs=${Math.round(entry.duration)} startMs=${Math.round(entry.startTime)}`);
-   });
-   observer.observe({entryTypes:['longtask']});
-  }catch{observer?.disconnect();observer=undefined;}
-  return()=>{stopped=true;observer?.disconnect();document.removeEventListener('visibilitychange',visibility);};
+  const timer=window.setInterval(()=>{
+   if(document.hidden)return;
+   const memory=(performance as Performance & {memory?:{usedJSHeapSize:number;jsHeapSizeLimit:number}}).memory;
+   diagnostic('main:health',`heapMB=${memory?Math.round(memory.usedJSHeapSize/1048576):'unavailable'} heapLimitMB=${memory?Math.round(memory.jsHeapSizeLimit/1048576):'unavailable'} visibility=${document.visibilityState}`);
+  },10000);
+  return()=>window.clearInterval(timer);
  },[]);
 
  const networkRef=useRef<RoadNetworkManager|null>(null);
@@ -1461,6 +1445,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
 
  // Persist periodically instead of serialising the entire explored-road set every second.
  const fleetSaveRef=useRef(fleet);fleetSaveRef.current=fleet;
+ const fleetSaveOwnerRef=useRef(fleetLoadedFor);fleetSaveOwnerRef.current=fleetLoadedFor;
  // Older second-depot saves can have their five starter explorers but no
  // purple launch road after a streamed graph migration. Repair ONLY the
  // actual legal OSM road at that depot and retain all existing progress.
@@ -1528,16 +1513,18 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
    companyRef.current=updated;setCompany(updated);const started=performance.now();saveCompany(updated);if(performanceMonitorEnabled())recordActivity('save:company',performance.now()-started);
   };
   const timer=window.setInterval(flush,5000);
-  window.addEventListener('pagehide',flush);
-  return()=>{window.clearInterval(timer);window.removeEventListener('pagehide',flush);flush()};
+  const visibility=()=>{if(document.hidden)flush();};
+  window.addEventListener('pagehide',flush);document.addEventListener('visibilitychange',visibility);
+  return()=>{window.clearInterval(timer);window.removeEventListener('pagehide',flush);document.removeEventListener('visibilitychange',visibility);flush()};
  },[company?.id]);
  // Persist discoveries promptly rather than waiting for a five-second fleet snapshot.
  // IndexedDB merges the IDs transactionally with geometry written by WorldMap.
- useEffect(()=>{if(!company)return;const id=company.id;let busy=false;let pending=false;
+ useEffect(()=>{if(!company||fleetLoadedFor!==company.id)return;const id=company.id;let busy=false;let pending=false;
   let lastSavedIds:readonly string[]|null=null;
-  const unchanged=(ids:readonly string[])=>lastSavedIds!==null&&ids.length===lastSavedIds.length&&ids.every((value,index)=>value===lastSavedIds![index]);
-  const saveExploration=async()=>{if(busy){pending=true;return;}busy=true;
+  const unchanged=(ids:readonly string[])=>lastSavedIds===ids||(lastSavedIds!==null&&ids.length===lastSavedIds.length&&ids.every((value,index)=>value===lastSavedIds![index]));
+  const saveExploration=async()=>{if(fleetSaveOwnerRef.current!==id)return;if(busy){pending=true;return;}busy=true;
    try{do{pending=false;
+    if(fleetSaveOwnerRef.current!==id)break;
     const prepareStarted=performance.now();
     const ids=fleetSaveRef.current.exploredEdgeIds??[];
     const skip=unchanged(ids);
@@ -1547,23 +1534,27 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
      const snapshot=ids.slice();
      const started=performance.now();
      await writeExploration(id,{ids:snapshot,segments:{}});
-     lastSavedIds=snapshot;
+     // Discovery arrays are replaced, never mutated, by fleet updates.
+     // Retain the immutable reference after a successful transaction so
+     // an unchanged fleet needs no nationwide ID scan on each checkpoint.
+     lastSavedIds=ids;
      if(performanceMonitorEnabled())recordActivity('save:exploration-await',performance.now()-started);
     }
    }while(pending)}catch(error){console.error('[TravelEmpire] Exploration save failed',error)}finally{busy=false;}
   };
   // Mobile Safari can suspend the page without pagehide; checkpoint more often.
   const onVisibilityChange=()=>{if(document.visibilityState==='hidden')void saveExploration();};
-  const timer=window.setInterval(saveExploration,2000);
+  const timer=window.setInterval(()=>{if(!document.hidden)void saveExploration();},2000);
   window.addEventListener('pagehide',saveExploration);
   document.addEventListener('visibilitychange',onVisibilityChange);
   return()=>{window.clearInterval(timer);window.removeEventListener('pagehide',saveExploration);document.removeEventListener('visibilitychange',onVisibilityChange);void saveExploration()};
- },[company?.id]);
- useEffect(()=>{if(!company)return;const id=company.id;const save=()=>{try{const started=performance.now();saveFleet(id,{...fleetSaveRef.current,exploredEdgeIds:[]});if(performanceMonitorEnabled())recordActivity('save:fleet',performance.now()-started)}catch(error){console.error('[TravelEmpire] Fleet save failed',error)}};
-  const timer=window.setInterval(save,5000);
-  window.addEventListener('pagehide',save);
-  return()=>{window.clearInterval(timer);window.removeEventListener('pagehide',save);save()};
- },[company?.id]);
+ },[company?.id,fleetLoadedFor]);
+ useEffect(()=>{if(!company||fleetLoadedFor!==company.id)return;const id=company.id;let saved:FleetState|null=null;const save=()=>{try{if(fleetSaveOwnerRef.current!==id)return;const next=fleetSaveRef.current;if(next===saved)return;const started=performance.now();saveFleet(id,{...next,exploredEdgeIds:[]});saved=next;if(performanceMonitorEnabled())recordActivity('save:fleet',performance.now()-started)}catch(error){console.error('[TravelEmpire] Fleet save failed',error)}};
+  const visibility=()=>{if(document.hidden)save();};
+  const timer=window.setInterval(()=>{if(!document.hidden)save();},5000);
+  window.addEventListener('pagehide',save);document.addEventListener('visibilitychange',visibility);
+  return()=>{window.clearInterval(timer);window.removeEventListener('pagehide',save);document.removeEventListener('visibilitychange',visibility);save()};
+ },[company?.id,fleetLoadedFor]);
  useEffect(()=>{
   if(!company||!graph||!fleet.taxis.length)return;
   // No offline catch-up: freeze movement and finances while Safari is hidden.

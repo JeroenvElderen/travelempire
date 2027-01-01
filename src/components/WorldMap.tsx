@@ -13,7 +13,7 @@ import {startAutomaticFerryMarkers} from '../maritime/automaticFerryMarkers';
 import {PUBLIC_PASSENGER_FERRY_EPOCH_MS} from '../maritime/ferryService';
 import type {FerryConnectionResult} from '../maritime/roadConnections';
 import maplibregl from 'maplibre-gl';
-import {diffVisibleRoads,withRoadFeatureId,intersectRoadIds,addedRoadIds,type RoadFeature} from './purpleRoadDiff';
+import {diffVisibleRoads,withRoadFeatureId,intersectRoadIds,type RoadFeature} from './purpleRoadDiff';
 import {ROAD_DISCOVERY_COLORS,undiscoveredRoads,visibleUndiscoveredRoadLimit} from './roadDiscoveryColors';
 import {buildParkedCars,parkedCarSprites,type ParkingRoad} from './parkedCars';
 import {syncRoadLevelsDebug,removeRoadLevelsDebug,ROAD_LEVEL_DEBUG_LAYER_IDS,type DebugRoad} from './roadLevelsDebug';
@@ -32,7 +32,8 @@ import {Map as MapIcon,Satellite} from 'lucide-react';
 import type {Headquarters} from '../company';
 import {driverSchedule} from '../simulation/driverSchedule';
 import {type Taxi,type DriverRecord,type RoadGraph} from '../simulation/taxi';
-import {roadAlignedPosition,alignedTaxi,positionOnTravelledRoute,sameDirectedRoute,staleMotion,acceleratedMotionFraction} from './vehicleMotion';
+import {roadAlignedPosition,alignedTaxi,compileTravelledMotion,sampleTravelledMotion,sameDirectedRoute,staleMotion,acceleratedMotionFraction,type TravelledMotion} from './vehicleMotion';
+import {createVisibleFrameLoop,markerFrameInterval,withinMarkerViewport,updateDiscoveryIndex} from './mobileRenderPolicy';
 import {vehicleActivity} from '../simulation/vehicleActivity';
 import {liveJobMeter} from '../simulation/liveJobMeter';
 import {deliveryPosition} from '../dealership';
@@ -84,16 +85,23 @@ function deliveryHeading(path: [number,number][], started: number, until: number
 // Spatial grid for map rendering only. Routing continues to use the complete graph.
 const ROAD_GRID_DEGREES=0.05;
 type IndexedRoad=DebugRoad&{highway?:string};
-type RoadSpatialIndex={graph:RoadGraph;cursor:number;revision:number;cells:Map<string,IndexedRoad[]>;ids:Set<string>;byId:Map<string,IndexedRoad>;oversized:IndexedRoad[];edgeCounts:Map<string,number>};
+type RoadSpatialIndex={graph:RoadGraph;cursor:number;buildingRevision:number;cells:Map<string,IndexedRoad[]>;byId:Map<string,IndexedRoad>;oversized:IndexedRoad[];edgeCounts:Map<string,number>};
 const roadSpatialIndexes=new WeakMap<RoadGraph,RoadSpatialIndex>();
 function roadCellKey(x:number,y:number){return x+':'+y;}
-function indexRoadGraph(graph:RoadGraph,revision:number):RoadSpatialIndex{
+function roadSpatialIndex(graph:RoadGraph):RoadSpatialIndex{
  let index=roadSpatialIndexes.get(graph);
- if(!index){index={graph,cursor:0,revision:-1,cells:new Map(),ids:new Set(),byId:new Map(),oversized:[],edgeCounts:new Map()};roadSpatialIndexes.set(graph,index);}
- // Graph updates can append edges to nodes indexed in earlier tiles.
- // Rescan existing groups only on graph revision; viewport moves stay indexed.
- const rescan=index.revision!==revision;
- for(let i=rescan?0:index.cursor;i<graph.nodeKeys.length;i++){
+ if(!index){index={graph,cursor:0,buildingRevision:-1,cells:new Map(),byId:new Map(),oversized:[],edgeCounts:new Map()};roadSpatialIndexes.set(graph,index);}
+ return index;
+}
+function indexRoadGraphSlice(index:RoadSpatialIndex,revision:number,budgetMs=3):boolean{
+ const graph=index.graph;
+ // A newer graph revision can append edges to earlier nodes. Resume a
+ // partially built index on viewport changes, rescan only on revision changes.
+ if(index.buildingRevision!==revision){index.cursor=0;index.buildingRevision=revision;}
+ const start=performance.now();
+ for(;index.cursor<graph.nodeKeys.length;index.cursor++){
+  if(performance.now()-start>=budgetMs)return false;
+  const i=index.cursor;
   const from=graph.nodeKeys[i],a=graph.nodes.get(from);
   if(!a)continue;
   const links=graph.edges.get(from)??[];
@@ -107,7 +115,6 @@ function indexRoadGraph(graph:RoadGraph,revision:number):RoadSpatialIndex{
    }
    const b=graph.nodes.get(edge.to);
    if(!b)continue;
-   index.ids.add(edge.id);
    const road:IndexedRoad={id:edge.id,a,b,aNode:from,bNode:edge.to,forward:true,reverse:false,highway:edge.highway,layer:edge.layer,bridge:edge.bridge,tunnel:edge.tunnel,level:edge.level};
    // Keep geometry addressable by ID when viewport indexing misses a cell.
    index.byId.set(edge.id,road);
@@ -124,9 +131,7 @@ function indexRoadGraph(graph:RoadGraph,revision:number):RoadSpatialIndex{
   }
   index.edgeCounts.set(from,links.length);
  }
- index.cursor=graph.nodeKeys.length;
- index.revision=revision;
- return index;
+ return true;
 }
 // Stream viewport candidates instead of allocating an array containing every
 // road in all visible grid cells before the first render slice can begin.
@@ -387,7 +392,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
   instance.addImage(event.id,{width:1,height:1,data:new Uint8Array(4)});
  });instance.on('load',()=>{startupTrace('MapLibre load event');setReady(true);});instance.on('error',e=>{diagnostic('map:error',String(e.error).slice(0,200));console.error('MapLibre:',e.error);setError('Some map resources failed to load. Check your API key and network.');});
  instance.on('click',async e=>{if(!selectingRef.current)return;if(busy.current)return;busy.current=true;setLookingUp(true);setError(null);const {lng,lat}=e.lngLat;try{if(!key)throw Error('MapTiler API key required for location lookup.');const response=await fetch(`https://api.maptiler.com/geocoding/${lng},${lat}.json?key=${encodeURIComponent(key)}&language=en`);if(!response.ok)throw Error(`Location lookup failed (${response.status})`);const data=await response.json() as {features?:Array<{text?:string;place_name?:string;place_type?:string[];properties?:Record<string,unknown>;context?:Array<{id?:string;text?:string;short_code?:string}>}>};const features=data.features??[];const place=features[0];const context=[...(place?.context??[])];for(const f of features){if(f.place_type?.includes('country'))context.push({id:'country',text:f.text,short_code:String(f.properties?.short_code??'')});if(f.place_type?.includes('region'))context.push({id:'region',text:f.text});}const country=context.find(c=>c.id?.startsWith('country'));const region=context.find(c=>c.id?.startsWith('region'));if(!country?.text)throw Error('Select a location on land within a recognized country.');onLocationRef.current({lng,lat,label:place?.text||place?.place_name||`${lat.toFixed(4)}, ${lng.toFixed(4)}`,country:country.text,countryCode:country.short_code??'',region:region?.text??''});}catch(err){setError(err instanceof Error?err.message:'Unable to identify this location.');}finally{busy.current=false;setLookingUp(false);}});
- return()=>{taxiMarkers.current.forEach(m=>m.remove());taxiMarkers.current.clear();activityMarkers.current.forEach(m=>m.remove());activityMarkers.current.clear();stationMarkers.current.forEach(m=>m.remove());stationMarkers.current.clear();restMarkers.current.forEach(m=>m.remove());restMarkers.current.clear();depotMarkers.current.forEach(m=>m.remove());depotMarkers.current.clear();deliveryMarkers.current.forEach(m=>m.remove());deliveryMarkers.current.clear();marker.current?.remove();marker.current=null;map.current=null;instance.remove();};},[]);
+ return()=>{for(const url of taxiPaintCache.current.values())URL.revokeObjectURL(url);taxiPaintCache.current.clear();taxiPaintRequests.current.clear();taxiMarkers.current.forEach(m=>m.remove());taxiMarkers.current.clear();activityMarkers.current.forEach(m=>m.remove());activityMarkers.current.clear();stationMarkers.current.forEach(m=>m.remove());stationMarkers.current.clear();restMarkers.current.forEach(m=>m.remove());restMarkers.current.clear();depotMarkers.current.forEach(m=>m.remove());depotMarkers.current.clear();deliveryMarkers.current.forEach(m=>m.remove());deliveryMarkers.current.clear();marker.current?.remove();marker.current=null;map.current=null;instance.remove();};},[]);
  useEffect(()=>{if(!map.current)return;map.current.getCanvas().style.cursor=selecting?'crosshair':'';},[selecting]);
  useEffect(()=>{if(!map.current)return;marker.current?.remove();marker.current=null;if(headquarters){marker.current=new maplibregl.Marker({color:'#4bd9ac'}).setLngLat([headquarters.lng,headquarters.lat]).setPopup(new maplibregl.Popup({offset:20}).setText(`${headquarters.label} — ${headquarters.country}`)).addTo(map.current);marker.current.getElement().style.zIndex='3';if(!firstHeadquartersPositioned.current){firstHeadquartersPositioned.current=true;map.current.jumpTo({center:[headquarters.lng,headquarters.lat],zoom:Math.max(map.current.getZoom(),11)});}else{map.current.flyTo({center:[headquarters.lng,headquarters.lat],zoom:Math.max(map.current.getZoom(),11)});}}},[headquarters]);
  useEffect(()=>{if(!map.current)return;const ids=new Set(depots.map(d=>d.id));for(const [id,m] of depotMarkers.current)if(!ids.has(id)){m.remove();depotMarkers.current.delete(id);}for(const d of depots){const existing=depotMarkers.current.get(d.id);if(existing){existing.setLngLat([d.lng,d.lat]);continue;}const marker=new maplibregl.Marker({color:'#f7ae43'}).setLngLat([d.lng,d.lat]).setPopup(new maplibregl.Popup({offset:18}).setText(`${d.name} · ${d.capacity} spaces`)).addTo(map.current);depotMarkers.current.set(d.id,marker);}},[depots]);
@@ -514,7 +519,11 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
 
  // Render one simulation tick behind the authoritative state. This avoids running
  // the road integrator on every animation frame and prevents one-second jumps.
- const taxiSnapshots=useRef(new Map<string,{from:Taxi;to:Taxi;at:number}>());
+ const taxiSnapshots=useRef(new Map<string,{from:Taxi;to:Taxi;at:number;motion:TravelledMotion}>());
+ const wakeVehicleAnimation=useRef<(()=>void)|null>(null);
+ const perfOpenRef=useRef(perfOpen);perfOpenRef.current=perfOpen;
+ const deliveryCandidates=useRef<Taxi[]>([]);
+ useEffect(()=>{wakeVehicleAnimation.current?.();},[perfOpen,showUndergroundVehicles,ready]);
  const taxiHeadingState=useRef(new Map<string,{angle:number;position:[number,number];at:number}>());
  // Render-only state. Simulation position, job status and saved coordinates are untouched.
  const renderedPosition=useRef(new Map<string,[number,number]>());
@@ -522,6 +531,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
  const started=performance.now();
  const now=started;
  const wallNow=Date.now();
+ deliveryCandidates.current=taxis.filter(t=>t.deliveryUntil&&t.deliveryUntil>wallNow);
  let changed=0,unchanged=0,created=0,removed=0;
  const ids=new Set<string>();
  for(const taxi of taxis)if((!taxi.deliveryUntil||taxi.deliveryUntil<=wallNow)&&taxi.ferryTrip?.stage!=='sailing')ids.add(taxi.id);
@@ -549,7 +559,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    // Forecasts can overshoot a junction and cause a visible backwards jump
    // (and incorrect 180-degree heading) when the next real tick arrives.
    const from=previous&&sameDirectedRoute(previous.to,renderTaxi)?previous.to:renderTaxi;
-   taxiSnapshots.current.set(taxi.id,{from,to:renderTaxi,at:now});
+   taxiSnapshots.current.set(taxi.id,{from,to:renderTaxi,at:now,motion:compileTravelledMotion(from,renderTaxi)});
   }if(!taxiMarkers.current.has(taxi.id)&&map.current){const el=document.createElement('div');el.className='taxi-map-marker';const img=document.createElement('img');if(taxi.kind==='explorer'){const filters:Record<string,string>={motorway:'hue-rotate(0deg)',trunk:'hue-rotate(25deg)',primary:'hue-rotate(70deg)',secondary:'hue-rotate(130deg)',tertiary:'hue-rotate(185deg)',residential:'hue-rotate(235deg)',rural:'hue-rotate(275deg)',service:'hue-rotate(310deg)',poi:'hue-rotate(160deg)',completion:'hue-rotate(90deg)'};img.style.filter=filters[taxi.explorerRole??'']??'';}img.src=`${import.meta.env.BASE_URL??'/'}assets/${taxi.kind==='recovery'?'heavy_recovery_truck.svg':taxi.kind==='explorer'?(taxi.explorerRole==='completion'?'SimpleBlueCarTopView.svg':taxi.explorerRole==='highway'?'SimpleBlueCarTopView.svg':taxi.explorerRole==='urban'?'SimpleOrangeCarTopView.svg':taxi.explorerRole==='poi'?'SimpleBlueCarTopView.svg':'SimpleBlueCarTopView.svg'):'car_topview.svg'}`;img.alt='';img.draggable=false;
    // Model-specific PNGs for Audi, Skoda and Toyota estate cars; no per-frame recolouring.
    const a6Paint=(taxi.kind??'taxi')==='taxi'?
@@ -574,7 +584,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
      skodaPaint?skodaOctaviaSpriteUrl(skodaPaint.id):
      a6Paint?audiA6SpriteUrl(a6Paint.id):audiA5SpriteUrl(audiPaint!.id);
     void source.then(url=>{
-     if(url&&img.isConnected)img.src=url;
+     if(url)img.src=url;
     });
    }
    // Other taxis retain the existing SVG tinting.
@@ -592,6 +602,8 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
        // The source body paint uses two gradient stops; keep all non-body SVG artwork unchanged.
        const painted=svg.replace(/stop-color="#f8ce00"/gi,`stop-color="${hex}"`).replace(/stop-color="#b79700"/gi,`stop-color="${shade(hex,0.72)}"`);
        const blobUrl=URL.createObjectURL(new Blob([painted],{type:'image/svg+xml'}));
+       // A reset/unmount must not leak a late SVG object URL.
+       if(!map.current){URL.revokeObjectURL(blobUrl);return;}
        cache.set(hex,blobUrl);
        for(const [id,marker] of taxiMarkers.current){const vehicle=taxiStateRef.current.find(t=>t.id===id);if(vehicle?.vehiclePaintHex?.toUpperCase()===hex){const image=marker.getElement().querySelector('img');if(image)image.src=blobUrl;}}
       }).catch(err=>console.warn('Taxi paint SVG could not be loaded',err)).finally(()=>taxiPaintRequests.current.delete(hex));
@@ -788,116 +800,121 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    const badge=document.createElement('span');badge.className='te-vehicle-status-marker';badge.textContent=activity.icon;badge.dataset.activity=activity.label;badge.title=activity.label;badge.setAttribute('aria-hidden','true');
    const activityMarker=new maplibregl.Marker({element:badge,anchor:'center',offset:[0,-27],rotationAlignment:'viewport',pitchAlignment:'viewport'}).setLngLat(roadAlignedPosition(taxi)).addTo(map.current);
    activityMarker.getElement().style.zIndex='4';activityMarkers.current.set(taxi.id,activityMarker);created++;}}
+ wakeVehicleAnimation.current?.();
  const duration=performance.now()-started;
  if(duration>12)console.warn('[TravelEmpire] Slow vehicle snapshot update',{durationMs:Math.round(duration),fleet:taxis.length,changed,unchanged,created,removed});
-},[taxis]);
+},[taxis,ready]);
  useEffect(()=>{
-  let frame=0;
-  let lastDeliveryRefresh=0;
-  let lastFrameAt=0,frameSamples=0,slowFrames=0,maxFrameGap=0;
-  let lastPerfReport=performance.now();
-  // iPhone Safari has 50+ DOM vehicle markers plus a WebGL map. Updating
-  // their positions at 60 Hz duplicates work without improving simulation.
-  // Aim for ~30 Hz while preserving the existing smooth road interpolation.
-  const mobileMarkerFrameMs=typeof navigator!=='undefined'&&/iPhone|iPad|iPod/i.test(navigator.userAgent)?32:0;
-  let lastMobileMarkerFrame=0;
-  const animate=()=>{
-   const frameNow=performance.now();
-   if(document.hidden||mobileMarkerFrameMs&&frameNow-lastMobileMarkerFrame<mobileMarkerFrameMs){
-    if(document.hidden)lastFrameAt=0;
-    frame=requestAnimationFrame(animate);
-    return;
-   }
-   lastMobileMarkerFrame=frameNow;
-   if(performanceMonitorEnabled())recordActiveFrame(frameNow);
-
-   if(lastFrameAt){const gap=frameNow-lastFrameAt;frameSamples++;if(gap>50)slowFrames++;maxFrameGap=Math.max(maxFrameGap,gap);}
-   lastFrameAt=frameNow;
-   if(frameNow-lastPerfReport>=30000){if(slowFrames>5)console.warn('[TravelEmpire] Map frame delays',{slowFrames,frameSamples,maxGapMs:Math.round(maxFrameGap),markers:taxiMarkers.current.size});frameSamples=0;slowFrames=0;maxFrameGap=0;lastPerfReport=frameNow;}
-   // Delivery animations are less frequent than vehicle position interpolation.
-   if(frameNow-lastDeliveryRefresh>=100){
-    lastDeliveryRefresh=frameNow;
+  const instance=map.current;
+  if(!instance)return;
+  let lastDeliveryRefresh=-Infinity,lastPaint=-Infinity;
+  let visibleCount=0,deliveryActive=false;
+  const mobile=/iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const animate=(now:number):boolean=>{
+   if(map.current!==instance)return false;
+   if(now-lastPaint<markerFrameInterval(mobile,visibleCount,instance.isMoving()))return true;
+   lastPaint=now;
+   if(performanceMonitorEnabled())recordActiveFrame(now);
+   const bounds=instance.getBounds();
+   const viewport={west:bounds.getWest(),east:bounds.getEast(),south:bounds.getSouth(),north:bounds.getNorth()};
+   // Delivery markers are refreshed at 10 Hz; no entire-fleet filter on
+   // every animation frame, and no work when there are no deliveries.
+   if(now-lastDeliveryRefresh>=100){
+    lastDeliveryRefresh=now;
     const wallNow=Date.now();
-   const deliveries=taxisRef.current.filter(t=>t.deliveryUntil&&t.deliveryUntil>wallNow);
-   const activeIds=new Set(deliveries.map(t=>t.id));
-   for(const [id,m] of deliveryMarkers.current)if(!activeIds.has(id)){m.remove();deliveryMarkers.current.delete(id)}
-   for(const taxi of deliveries){
-    const point=deliveryPosition(taxi,wallNow);if(!point||!map.current)continue;
-    let m=deliveryMarkers.current.get(taxi.id);
-    if(!m){const el=document.createElement('div');el.className='delivery-map-marker';const img=document.createElement('img');img.src=`${import.meta.env.BASE_URL}assets/delivery_truck.svg`;img.alt='Vehicle delivery';el.appendChild(img);m=new maplibregl.Marker({element:el,anchor:'center',rotationAlignment:'map',pitchAlignment:'map'}).setLngLat(point).addTo(map.current);m.getElement().style.zIndex='3';deliveryMarkers.current.set(taxi.id,m)}
-    m.setLngLat(point);
-    if(taxi.deliveryPath&&taxi.deliveryStartedAt&&taxi.deliveryUntil){
-     m.setRotation(deliveryHeading(taxi.deliveryPath,taxi.deliveryStartedAt,taxi.deliveryUntil,wallNow));
+    const deliveries=deliveryCandidates.current.filter(t=>t.deliveryUntil&&t.deliveryUntil>wallNow);
+    deliveryActive=deliveries.length>0;
+    const activeIds=new Set(deliveries.map(t=>t.id));
+    for(const [id,m] of deliveryMarkers.current)if(!activeIds.has(id)){m.remove();deliveryMarkers.current.delete(id);}
+    for(const taxi of deliveries){
+     const point=deliveryPosition(taxi,wallNow);if(!point)continue;
+     let m=deliveryMarkers.current.get(taxi.id);
+     if(mobile&&!withinMarkerViewport(point,viewport)){
+      if(m){m.remove();deliveryMarkers.current.delete(taxi.id);}
+      continue;
+     }
+     if(!m){const el=document.createElement('div');el.className='delivery-map-marker';const img=document.createElement('img');img.src=`${import.meta.env.BASE_URL}assets/delivery_truck.svg`;img.alt='Vehicle delivery';el.appendChild(img);m=new maplibregl.Marker({element:el,anchor:'center',rotationAlignment:'map',pitchAlignment:'map'}).setLngLat(point).addTo(instance);m.getElement().style.zIndex='3';deliveryMarkers.current.set(taxi.id,m);}
+     m.setLngLat(point);
+     if(taxi.deliveryPath&&taxi.deliveryStartedAt&&taxi.deliveryUntil)m.setRotation(deliveryHeading(taxi.deliveryPath,taxi.deliveryStartedAt,taxi.deliveryUntil,wallNow));
+     const title=`Delivering ${taxi.vehicleModel??taxi.name}`;if(m.getElement().title!==title)m.getElement().title=title;
     }
-    m.getElement().title=`Delivering ${taxi.vehicleModel??taxi.name}`;
    }
-   }
-   const now=frameNow;
+   let moving=false;visibleCount=0;
    for(const [id,snapshot] of taxiSnapshots.current){
     const marker=taxiMarkers.current.get(id);if(!marker)continue;
     const taxi=snapshot.to;
+    const elapsed=Math.max(0,(now-snapshot.at)/1000);
+    if(snapshot.motion.total>.001&&elapsed<1)moving=true;
+    const fraction=acceleratedMotionFraction(snapshot.from,taxi,Math.min(1,elapsed));
+    const sample=sampleTravelledMotion(snapshot.motion,fraction);
+    const {position}=sample;
+    const activity=activityMarkers.current.get(id);
+    const element=marker.getElement();
+    // Detach far-offscreen markers so MapLibre also stops projecting them
+    // during camera movement. Snapshot data and existing SVG/PNG DOM stay
+    // available; offscreen arrows and simulation remain independent.
+    if(mobile&&!withinMarkerViewport(position,viewport)){
+     if(element.isConnected){marker.remove();activity?.remove();taxiHeadingState.current.delete(id);}
+     continue;
+    }
+    visibleCount++;
+    if(!element.isConnected){
+     marker.setLngLat(position).addTo(instance);
+     activity?.setLngLat(position).addTo(instance);
+     // Reattach at the *current* confirmed interpolation point, not at
+     // the stale position or heading where the marker left the viewport.
+     renderedPosition.current.delete(id);taxiHeadingState.current.delete(id);
+    }
     const tunnelLeg=taxi.edgeIds[Math.max(0,Math.min(taxi.leg,taxi.edgeIds.length-1))];
-    // A road-level tunnel obscures the vehicle visually; simulation continues.
     const underground=!!tunnelLeg&&visibleTunnelIds.current.has(tunnelLeg);
     const opacity=underground?(showUndergroundVehiclesRef.current?'0.4':'0'):'1';
-    const element=marker.getElement();
     if(element.style.opacity!==opacity)element.style.opacity=opacity;
-    const activity=activityMarkers.current.get(id);
     const activityElement=activity?.getElement();
     if(activityElement&&activityElement.style.opacity!==opacity)activityElement.style.opacity=opacity;
-    if(snapshot.from.position[0]===snapshot.to.position[0]&&snapshot.from.position[1]===snapshot.to.position[1]&&renderedPosition.current.has(id))continue;
-    const elapsed=Math.max(0,(now-snapshot.at)/1000);
-    // Hold the final confirmed position if a tick is late. Never extrapolate
-    // through an intersection or animate backwards to correct a prediction.
-    const fraction=acceleratedMotionFraction(snapshot.from,snapshot.to,Math.min(1,elapsed));
-    const position=positionOnTravelledRoute(snapshot.from,snapshot.to,fraction);
-    const lastRendered=renderedPosition.current.get(id);
-    if(!lastRendered||Math.abs(lastRendered[0]-position[0])+Math.abs(lastRendered[1]-position[1])>1e-9){
-     marker.setLngLat(position);
-     activity?.setLngLat(position);
-     renderedPosition.current.set(id,position);
+    const previousPosition=renderedPosition.current.get(id);
+    if(!previousPosition||Math.abs(previousPosition[0]-position[0])+Math.abs(previousPosition[1]-position[1])>1e-9){
+     marker.setLngLat(position);activity?.setLngLat(position);renderedPosition.current.set(id,position);
     }
-    // Derive heading from the interpolated *displayed* motion, not the next
-    // simulation leg: otherwise rotation leads the marker at intersections.
-    const previousHeading=taxiHeadingState.current.get(id);
-    if(previousHeading){
-     const dx=(position[0]-previousHeading.position[0])*Math.cos(position[1]*Math.PI/180);
-     const dy=position[1]-previousHeading.position[1];
-     const distanceSquared=dx*dx+dy*dy;
-     // Ignore tiny coordinate oscillations while an explorer waits at a junction.
-     // Such movements are rendering noise, not a new road direction.
-     if(distanceSquared>2.5e-13){
-      const target=Math.atan2(dx,dy)*180/Math.PI;
-      const delta=((target-previousHeading.angle+540)%360)-180;
-      const dt=Math.min(0.1,Math.max(0,(now-previousHeading.at)/1000));
-      // Smooth short-arc turning, including wraparound at 0/360 degrees.
-      // A speed-aware turn response avoids snapping at intersections while
-      // keeping fast-moving taxis aligned with the road direction.
-      const blend=1-Math.exp(-dt/((taxi.speedKph ?? 0)>45?0.12:0.20));
-      previousHeading.angle+=delta*blend;
-      if(Math.abs(delta*blend)>0.05){marker.setRotation(previousHeading.angle);}
-      // Accumulate short sub-frame movements at low turning speeds.
-      previousHeading.position=position;
-      previousHeading.at=now;
-     }
-    }else{
-     let initial=0;
-     if(taxi.path.length>1){
-      const index=Math.min(taxi.leg,taxi.path.length-2);
-      const a=taxi.path[index],b=taxi.path[index+1];
-      initial=Math.atan2((b[0]-a[0])*Math.cos((a[1]+b[1])*Math.PI/360),b[1]-a[1])*180/Math.PI;
-     }
-     taxiHeadingState.current.set(id,{angle:initial,position,at:now});
-     marker.setRotation(initial);
-      
+    const previous=taxiHeadingState.current.get(id);
+    // Heading follows the sampled directed road segment, not a chord
+    // between frames that might cut across an intersection.
+    let target=sample.heading;
+    if(target===undefined&&!previous&&taxi.path.length>1){
+     const index=Math.max(0,Math.min(taxi.leg,taxi.path.length-2)),a=taxi.path[index],b=taxi.path[index+1];
+     target=Math.atan2((b[0]-a[0])*Math.cos((a[1]+b[1])*Math.PI/360),b[1]-a[1])*180/Math.PI;
     }
-
+    if(!previous){
+     const initial=target??marker.getRotation();
+     taxiHeadingState.current.set(id,{angle:initial,position,at:now});marker.setRotation(initial);
+    }else if(target!==undefined&&snapshot.motion.total>.001){
+     const delta=((target-previous.angle+540)%360)-180;
+     const dt=Math.min(.1,Math.max(0,(now-previous.at)/1000));
+     const blend=1-Math.exp(-dt/((taxi.speedKph??0)>45?.12:.20));
+     const turn=elapsed>=1?delta:delta*blend;
+     if(Math.abs(turn)>.05){previous.angle+=turn;marker.setRotation(previous.angle);}
+     previous.position=position;previous.at=now;
+    }
    }
-   frame=requestAnimationFrame(animate);
+   return moving||deliveryActive||instance.isMoving()||perfOpenRef.current;
   };
-  frame=requestAnimationFrame(animate);
-  return()=>cancelAnimationFrame(frame);
- },[]);
+  const loop=createVisibleFrameLoop({request:cb=>requestAnimationFrame(cb),cancel:id=>cancelAnimationFrame(id)},()=>!document.hidden,animate);
+  wakeVehicleAnimation.current=loop.wake;
+  const wake=()=>loop.wake();
+  const visibility=()=>{
+   if(document.hidden){loop.pause();}
+   else{lastPaint=-Infinity;lastDeliveryRefresh=-Infinity;loop.wake();}
+  };
+  instance.on('move',wake);instance.on('moveend',wake);instance.on('resize',wake);
+  document.addEventListener('visibilitychange',visibility);
+  window.addEventListener('pageshow',visibility);
+  window.addEventListener('pagehide',loop.pause);
+  loop.wake();
+  return()=>{
+   loop.dispose();if(wakeVehicleAnimation.current===loop.wake)wakeVehicleAnimation.current=null;
+   instance.off('move',wake);instance.off('moveend',wake);instance.off('resize',wake);
+   document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pageshow',visibility);window.removeEventListener('pagehide',loop.pause);
+  };
+ },[ready]);
  // Keep visible road geometry separate from the fast-changing purple overlay.
  // Discovery updates must not depend on the map moving or on a full graph scan.
  const refreshRoadLines=useRef<(()=>void)|null>(null);
@@ -923,6 +940,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
 
 
  const currentExploredRoads=useRef<Set<string>>(new Set());
+ const discoveryInputRef=useRef<readonly string[]>([]);
  const visibleExploredFeatures=useRef<Map<string,RoadFeature>>(new Map());
  // Tracks only the features last enqueued to MapLibre, not the entire road graph.
  const purpleSentFeatures=useRef<Map<string,RoadFeature>>(new Map());
@@ -938,6 +956,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
  const lastPurpleSourceUpdate=useRef(0);
  const purpleRenderStats=useRef({updates:0,slow:0,maxMs:0,lastReport:0});
  const purpleRefreshTimer=useRef<number|null>(null);
+ useEffect(()=>()=>{if(purpleRefreshTimer.current!==null){window.clearTimeout(purpleRefreshTimer.current);purpleRefreshTimer.current=null;}},[]);
  const purpleRevision=useRef(0);
  const flushedPurpleRevision=useRef(-1);
  const viewportSourceSignature=useRef('');
@@ -1038,10 +1057,11 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
   syncUndiscoveredSource();
  };
  useEffect(()=>{
-  const previous=currentExploredRoads.current;
-  const next=new Set(exploredEdgeIds);
+  const update=updateDiscoveryIndex(discoveryInputRef.current,currentExploredRoads.current,exploredEdgeIds);
+  discoveryInputRef.current=exploredEdgeIds;
+  const next=update.known;
   currentExploredRoads.current=next;
-  const additions=addedRoadIds(previous,next);
+  const additions=update.additions;
   let addedCount=0;
   // Incremental discovery: index visible geometry once per viewport update,
   // then add only changed IDs instead of rebuilding the whole road graph.
@@ -1070,7 +1090,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    if(feature){visibleExploredFeatures.current.set(id,feature);changed=true;}
   }
   if(addedCount&&performanceMonitorEnabled())incrementPerformance('explorationDelta',addedCount);
-  for(const id of visibleExploredFeatures.current.keys()){
+  if(update.replaced)for(const id of visibleExploredFeatures.current.keys()){
    if(next.has(id))continue;
    if(visibleExploredFeatures.current.delete(id))changed=true;
   }
@@ -1123,9 +1143,9 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    // Ignore duplicate moveend notifications when neither bounds nor sources changed.
    // Source existence is checked to support map-style reloads.
    const signature=[west,east,south,north].map(v=>v.toFixed(5)).join(':')+'|zoom='+instance.getZoom().toFixed(2)+'|'+roadGraphVersion+'|levels='+showRoadLevelsDebug+'|red='+showUndiscoveredRoads;
-   if(signature===viewportSourceSignature.current&&viewportGraphRef.current===graph&&instance.getSource(purpleSourceId)&&instance.getSource(sourceId)){
-    if(scanComplete)refreshPurpleRoads();
-    return;
+   if(signature===viewportSourceSignature.current&&viewportGraphRef.current===graph){
+    if(!scanComplete)return;
+    if(instance.getSource(purpleSourceId)&&instance.getSource(sourceId)){refreshPurpleRoads();return;}
    }
    if(instance.getZoom()>=13)viewportCallbackRef.current?.({west,east,south,north});
    // Duplicate moveend/zoomend events must not cancel the active scan.
@@ -1147,14 +1167,19 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    const seen=new Set<string>();
    // Cap ordinary geometry while always scanning all visible discoveries.
    const scanId=++scanRevision;
-   const spatial=indexRoadGraph(graph,roadGraphVersion);
-   currentRoadSpatialRef.current=spatial;
-   currentRoadBoundsRef.current={west,east,south,north};
-   const candidates=viewportRoadCandidates(spatial,west,east,south,north);
-   const iterator=candidates[Symbol.iterator]();
+   const spatial=roadSpatialIndex(graph);
+   let iterator:Iterator<IndexedRoad>|null=null;
    let examined=0;
    const scan=()=>{
     if(cancelled||scanId!==scanRevision)return;
+    // Avoid a synchronous scan of hundreds of thousands of loaded nodes
+    // when a new tile arrives. Same-revision camera changes reuse progress.
+    if(document.hidden){scanTimer=window.setTimeout(scan,500);return;}
+    if(!iterator){
+     if(!indexRoadGraphSlice(spatial,roadGraphVersion)){scanTimer=window.setTimeout(scan,0);return;}
+     currentRoadSpatialRef.current=spatial;currentRoadBoundsRef.current={west,east,south,north};
+     iterator=viewportRoadCandidates(spatial,west,east,south,north);
+    }
     const sliceStart=performance.now();
     let done=false;
     while(performance.now()-sliceStart<1.5){
@@ -1216,7 +1241,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
      index.set(id,feature);
     }
    }
-   visibleTunnelIds.current=scannedTunnels;
+   visibleTunnelIds.current=scannedTunnels;wakeVehicleAnimation.current?.();
    if(showRoadLevelsDebug){
     const stats=syncRoadLevelsDebug(instance,debugRoads,graph);
     setRoadLevelsStats(`${stats.roads.toLocaleString()} loaded roads · ${stats.tunnels} tunnels · ${stats.bridges} bridges · ${stats.oneWays} one-way · ${stats.transitions} level transitions · ${stats.noExit} no-exit nodes`);
@@ -1419,7 +1444,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
   <button type="button" onClick={()=>setPerfOpen(v=>!v)} aria-expanded={perfOpen} style={{background:'#152b34',color:'#fff',border:'1px solid #4a6570',borderRadius:10,padding:'7px 11px',cursor:'pointer'}}>{perfOpen?'Hide performance':'Performance'}</button>
   {perfOpen&&perfSnapshot&&<div role="status" style={{background:'#10232deF',color:'#f5f9fb',padding:12,borderRadius:12,marginTop:6,boxShadow:'0 3px 15px #0008',lineHeight:1.8}}>
    <strong>Mobile performance</strong>
-   <div>Rolling 60s FPS: {perfSnapshot.fps} · Spikes: {perfSnapshot.frameSpikes}</div>
+   <div>Vehicle render FPS: {perfSnapshot.fps} · Spikes: {perfSnapshot.frameSpikes}</div>
    <div>Active frames: {perfSnapshot.activeFrames} · Resumes: {perfSnapshot.resumeCount}</div>
    <div>Max frame gap: {perfSnapshot.maxFrameMs.toFixed(1)} ms</div>
    <div>Simulation: {perfSnapshot.simulationMs.toFixed(1)} ms · Vehicles: {perfSnapshot.vehicles}</div>

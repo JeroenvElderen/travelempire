@@ -1,7 +1,7 @@
 import type {Taxi} from '../simulation/taxi';
 // Render on the exact road segment used by the movement/discovery integrator.
 export function roadAlignedPosition(t:Taxi):[number,number]{
- if(t.path.length<2||t.status==='IDLE'||t.status==='PAUSED'||t.status==='REFUELLING'||t.status==='SERVICING')return t.position;
+ if(t.waitingForRoadData||t.routeInvalid||t.path.length<2||t.status==='IDLE'||t.status==='PAUSED'||t.status==='REFUELLING'||t.status==='SERVICING')return t.position;
  if(t.leg>=t.path.length-1)return t.path[t.path.length-1];
  const leg=Math.max(0,t.leg);
  const a=t.path[leg],b=t.path[leg+1];
@@ -16,48 +16,51 @@ export function alignedTaxi(t:Taxi):Taxi{
  const position=roadAlignedPosition(t);
  return position===t.position?t:{...t,position};
 }
-// Interpolate the distance travelled along the actual OSM route, not the
-// straight chord between simulation snapshots (which cuts across corners).
-export function positionOnTravelledRoute(from:Taxi,to:Taxi,fraction:number):[number,number]{
+// Compile only the portion driven between two authoritative snapshots.
+// Sampling a frame is O(log traversed legs), never O(the entire saved route).
+export type TravelledMotion={points:[number,number][];ends:number[];total:number;start:[number,number];end:[number,number]};
+const lengthBetween=(a:[number,number],b:[number,number])=>Math.hypot(
+ (b[0]-a[0])*111320*Math.cos((a[1]+b[1])*Math.PI/360),(b[1]-a[1])*111320);
+export function compileTravelledMotion(from:Taxi,to:Taxi):TravelledMotion{
  const start=from.position,end=to.position;
- if(sameDirectedRoute(from,to)&&(to.leg<from.leg||to.leg===from.leg&&to.distanceIntoLeg<from.distanceIntoLeg))return start;
- if(fraction<=0)return start;
- if(fraction>=1)return end;
- if(!sameDirectedRoute(from,to)){
-  return end;
- }
+ const stationary=(point:[number,number]):TravelledMotion=>({points:[point],ends:[],total:0,start:point,end:point});
+ if(!sameDirectedRoute(from,to))return stationary(end);
+ if(to.leg<from.leg||to.leg===from.leg&&to.distanceIntoLeg<from.distanceIntoLeg)return stationary(start);
+ if(from.leg===to.leg&&from.distanceIntoLeg===to.distanceIntoLeg&&start[0]===end[0]&&start[1]===end[1])return stationary(end);
  const path=to.path;
- // On a mission transition, the old and new routes differ: don't attempt
- // to traverse unrelated geometry.
- if(from.leg>to.leg||from.leg>=path.length-1||to.leg>=path.length)return end;
- const points:[number,number][]=[start];
- for(let leg=from.leg;leg<to.leg&&leg<path.length-1;leg++)points.push(path[leg+1]);
- points.push(end);
- const distances:number[]=[];let total=0;
- for(let i=1;i<points.length;i++){
-  const a=points[i-1],b=points[i];
-  const dx=(b[0]-a[0])*111320*Math.cos((a[1]+b[1])*Math.PI/360);
-  const dy=(b[1]-a[1])*111320;
-  const length=Math.hypot(dx,dy);distances.push(length);total+=length;
- }
- if(total<0.001)return end;
- let remaining=total*fraction;
- for(let i=0;i<distances.length;i++){
-  if(remaining<=distances[i]||i===distances.length-1){
-   const t=distances[i]>0?Math.min(1,remaining/distances[i]):1;
-   return [points[i][0]+(points[i+1][0]-points[i][0])*t,points[i][1]+(points[i+1][1]-points[i][1])*t];
-  }
-  remaining-=distances[i];
- }
- return end;
+ if(from.leg<0||from.leg>=path.length-1||to.leg>=path.length)return stationary(end);
+ const points:[number,number][]=[start],ends:number[]=[];
+ let total=0;
+ const append=(p:[number,number])=>{
+  const length=lengthBetween(points[points.length-1],p);
+  if(!Number.isFinite(length)||length<=0)return;
+  total+=length;points.push(p);ends.push(total);
+ };
+ for(let leg=from.leg;leg<to.leg&&leg<path.length-1;leg++)append(path[leg+1]);
+ append(end);
+ return {points,ends,total,start,end};
+}
+export function sampleTravelledMotion(motion:TravelledMotion,fraction:number):{position:[number,number];heading?:number}{
+ const {points,ends,total,start,end}=motion;
+ if(!ends.length||total<.001)return {position:end};
+ const distance=total*Math.max(0,Math.min(1,fraction));
+ let low=0,high=ends.length-1;
+ while(low<high){const mid=(low+high)>>>1;if(ends[mid]<distance)low=mid+1;else high=mid;}
+ const a=points[low],b=points[low+1],before=low?ends[low-1]:0;
+ const t=Math.max(0,Math.min(1,(distance-before)/(ends[low]-before)));
+ return {position:fraction<=0?start:fraction>=1?end:[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t],
+  heading:Math.atan2((b[0]-a[0])*Math.cos((a[1]+b[1])*Math.PI/360),b[1]-a[1])*180/Math.PI};
+}
+export function positionOnTravelledRoute(from:Taxi,to:Taxi,fraction:number):[number,number]{
+ return sampleTravelledMotion(compileTravelledMotion(from,to),fraction).position;
 }
 
 // A route extension may share the same edge IDs but a reversed edge has
 // different endpoint order. Only interpolate across a directed prefix.
 export function sameDirectedRoute(from:Taxi,to:Taxi):boolean{
  if(from.path.length<2||to.path.length<2||from.edgeIds.length>to.edgeIds.length)return false;
- return from.edgeIds.every((id,i)=>id===to.edgeIds[i])&&
-  from.path.every((p,i)=>!!to.path[i]&&p[0]===to.path[i][0]&&p[1]===to.path[i][1]);
+ return (from.edgeIds===to.edgeIds||from.edgeIds.every((id,i)=>id===to.edgeIds[i]))&&
+  (from.path===to.path||from.path.every((p,i)=>!!to.path[i]&&p[0]===to.path[i][0]&&p[1]===to.path[i][1]));
 }
 export function staleMotion(from:Taxi,to:Taxi):boolean{
  return sameDirectedRoute(from,to)&&(to.leg<from.leg||
