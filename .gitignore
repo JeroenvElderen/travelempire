@@ -39,8 +39,10 @@ public/data/roads/preview.geojson
 # Generated regional road packages
 public/data/roads/regions/*.jsonl.gz
 
-# Supabase-hosted road tiles
-public/data/roads/tiles/
+# Ignore arbitrary generated road archives, but track validated local assets.
+public/data/roads/tiles/*
+!public/data/roads/tiles/starter-*.v2.jsonl.gz
+!public/data/roads/tiles/athens-*.v2.jsonl.gz
 
 # Supabase-hosted station tiles
 public/data/stations/tiles/
