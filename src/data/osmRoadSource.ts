@@ -1,7 +1,7 @@
 /** Small cached real-world road extracts for headquarters, explorers and street-level views.
  * OSM node and edge IDs match the original geographic import convention. */
 import type {RoadSegment} from './roadTiles';
-import {parseTurnRestrictions,type OSMRestrictionRelation} from './osmTurnRestrictions';
+import {parseTurnRestrictions,type OSMRestrictionRelation,type RoadTurnRestriction} from './osmTurnRestrictions';
 type OSMNode={type:'node';id:number;lat:number;lon:number};
 type OSMWay={type:'way';id:number;nodes:number[];tags?:Record<string,string>};
 type OSMElement=OSMNode|OSMWay|OSMRestrictionRelation;
@@ -92,18 +92,14 @@ async function rememberRegion(key:string,roads:RoadSegment[]):Promise<void>{
 // for larger datasets. Respect public Overpass fair-use and rate limits.
 let requestTail:Promise<unknown>=Promise.resolve(),nextRequestAt=0,cooldownUntil=0;
 const requestTimes:number[]=[];
-async function downloadRegion(id:string):Promise<RoadSegment[]>{
+async function downloadElements(q:string,timeoutMs:number):Promise<OSMElement[]>{
  if(Date.now()<cooldownUntil)throw Error('Road service is temporarily rate-limited; retry later.');
  if(typeof navigator!=='undefined'&&!navigator.onLine)throw Error('Internet is unavailable; cached roads only.');
  const now=Date.now();while(requestTimes.length&&requestTimes[0]<now-3600000)requestTimes.shift();
  if(requestTimes.length>=40)throw Error('Live road request budget reached; use static data or wait before continuing.');
  await new Promise(resolve=>setTimeout(resolve,Math.max(0,nextRequestAt-Date.now())));
  requestTimes.push(Date.now());nextRequestAt=Date.now()+5000;
- // An overlap covers border junctions without inventing connections.
- const b=localRegionBounds(id,.003);
- const box=[b.south,b.west,b.north,b.east].map(n=>n.toFixed(5)).join(',');
- const q='[out:json][timeout:25];way["highway"~"^('+[...HIGHWAYS].join('|')+')$"]('+box+')->.roads;rel(bw.roads)["type"~"^restriction(:.*)?$"]->.turns;node(w.roads)->.nodes;(.roads;.nodes;.turns;);out body;';
- const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),35000);
+ const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);
  try{
   const endpoint=(import.meta.env.VITE_OSM_OVERPASS_URL??'https://overpass-api.de/api/interpreter').trim();
   const url=new URL(endpoint);url.searchParams.set('data',q);
@@ -114,8 +110,44 @@ async function downloadRegion(id:string):Promise<RoadSegment[]>{
   }
   const data=await r.json() as {elements?:OSMElement[];remark?:string};
   if(data.remark||!Array.isArray(data.elements))throw Error('Incomplete OpenStreetMap region; will retry.');
-  return roadsInBounds(parseRoadElements(data.elements),b);
+  return data.elements;
  }finally{clearTimeout(timer);}
+}
+async function downloadRegion(id:string):Promise<RoadSegment[]>{
+ // An overlap covers border junctions without inventing connections.
+ const b=localRegionBounds(id,.003);
+ const box=[b.south,b.west,b.north,b.east].map(n=>n.toFixed(5)).join(',');
+ const q='[out:json][timeout:25];way["highway"~"^('+[...HIGHWAYS].join('|')+')$"]('+box+')->.roads;rel(bw.roads)["type"~"^restriction(:.*)?$"]->.turns;node(w.roads)->.nodes;(.roads;.nodes;.turns;);out body;';
+ return roadsInBounds(parseRoadElements(await downloadElements(q,35000)),b);
+}
+/** Relation-only request for static archives predating turn metadata. No
+ * additional road geometry is downloaded or added to the graph. */
+export function staticTurnRestrictionQuery(id:string,size=.1):string{
+ const [x,y]=id.split('_').map(Number);
+ if(!Number.isInteger(x)||!Number.isInteger(y)||size!==.1||
+  x< -1800||x>=1800||y< -900||y>=900)throw Error('Invalid static turn region');
+ const box=[Math.max(-90,y*size-.002),Math.max(-180,x*size-.002),
+  Math.min(90,(y+1)*size+.002),Math.min(180,(x+1)*size+.002)].map(n=>n.toFixed(5)).join(',');
+ return '[out:json][timeout:15];rel["type"~"^restriction(:.*)?$"]('+box+');out body;';
+}
+const turnRequests=new Map<string,Promise<RoadTurnRestriction[]>>();
+export function loadStaticTurnRestrictions(id:string,size=.1):Promise<RoadTurnRestriction[]>{
+ const existing=turnRequests.get(id);if(existing)return existing;
+ const task=(async()=>{
+  const query=staticTurnRestrictionQuery(id,size);
+  const key=new URL('data/local-turns/v1/'+id+'.json',window.location.href).href;
+  try{
+   const response=await (await caches.open(CACHE_NAME)).match(key);
+   if(response){const saved=await response.json();if(Array.isArray(saved))return saved as RoadTurnRestriction[];}
+  }catch{/* cache unavailable */}
+  const request=requestTail.then(()=>downloadElements(query,22000));
+  requestTail=request.catch(()=>{});
+  const rules=[...parseTurnRestrictions((await request).filter((e):e is OSMRestrictionRelation=>e.type==='relation')).values()].flat();
+  try{
+   await (await caches.open(CACHE_NAME)).put(key,new Response(JSON.stringify(rules),{headers:{'Content-Type':'application/json'}}));
+  }catch{/* cache unavailable */}
+  return rules;
+ })().finally(()=>turnRequests.delete(id));turnRequests.set(id,task);return task;
 }
 export function loadLocalRoadRegionById(id:string):Promise<RoadSegment[]>{
  const existing=localRequests.get(id);if(existing)return existing;

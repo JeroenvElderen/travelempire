@@ -10,7 +10,8 @@ type Roads={type:'addRoads';revision:number;roads:RoadSegment[]};
 type Plan={type:'plan';revision:number;requestId:number;vehicle:Taxi;
  explored:string[];reservedRoads:string[];reservedDestinations:string[];
  approach?:DirectedRoadAnchor;hq:Point;poiRoadIds:string[];poiTargets:Point[];};
-type Message=Init|Roads|Plan;
+type TurnRestrictions={type:'addTurnRestrictions';revision:number;rules:import('../data/osmTurnRestrictions').RoadTurnRestriction[]};
+type Message=Init|Roads|TurnRestrictions|Plan;
 
 let revision=0;
 let graph:RoadGraph={nodes:new Map(),edges:new Map(),nodeKeys:[]};
@@ -66,6 +67,7 @@ self.onmessage=async(event:MessageEvent<Message>)=>{
   self.postMessage({type:'ready',revision,roadCount});return;
  }
  if(msg.revision!==revision)return;
+ if(msg.type==='addTurnRestrictions'){mergeRoadTurnRestrictions(graph,msg.rules);return;}
  if(msg.type==='addRoads'){
   addRoads(msg.roads);
   self.postMessage({type:'roadsAdded',revision,roadCount});return;

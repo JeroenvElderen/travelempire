@@ -915,6 +915,9 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
         batches++;
        }
        diagnostic('dispatch:enqueue',`segments=${roads.length} ackedBatches=${batches} ms=${Math.round(performance.now()-syncStarted)} pending=${roadSyncPendingRef.current}`);
+     },rules=>{
+      if(!active)return;
+      dispatchWorkerRef.current?.postMessage({type:'addTurnRestrictions',revision:graphRevisionRef.current,rules});
      });
     networkRef.current=manager;
     diagnostic('roads:startup',`initialize-start elapsedMs=${Math.round(performance.now()-roadStartupAt)}`);

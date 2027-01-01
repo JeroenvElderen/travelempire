@@ -1,4 +1,4 @@
-import {loadLocalRoadRegionById,localRegionId,localRegionCenter,localRegionBounds,localRegionIdsForBounds} from './osmRoadSource';
+import {loadStaticTurnRestrictions,loadLocalRoadRegionById,localRegionId,localRegionCenter,localRegionBounds,localRegionIdsForBounds} from './osmRoadSource';
 import {mergeRoadTurnRestrictions} from '../simulation/roadTurnRules';
 import type {RoadTurnRestriction} from './osmTurnRestrictions';
 import {diagnostic} from '../frontendDiagnostics';
@@ -32,6 +32,8 @@ export class RoadNetworkManager {
  private graphWorker:Worker|null=null;private workerSequence=0;
  private workerRequests=new Map<number,{resolve:(delta:GraphDelta)=>void;reject:(error:Error)=>void}>();
  private inFlight=0;private disposed=false;private tileSize=0.1;private available=new Set<string>();
+ private nativeTurnTiles=new Set<string>();private loadedTurnTiles=new Set<string>();
+ private pendingTurnTiles=new Set<string>();private failedTurnUntil=new Map<string,number>();
  private completeAvailable=new Set<string>();private initializing=false;private initialized=false;
  private memoryGuardLogged=false;
  private essentialGuardLogged=false;
@@ -64,7 +66,8 @@ export class RoadNetworkManager {
   const id=++this.workerSequence;
   return new Promise((resolve,reject)=>{this.workerRequests.set(id,{resolve,reject});this.graphWorker!.postMessage({id,roads});});
  }
- constructor(private onGraph:(graph:RoadGraph,count:number)=>void,private onError:(message:string)=>void,private onRoads?:(roads:RoadSegment[])=>void|Promise<void>){}
+ constructor(private onGraph:(graph:RoadGraph,count:number)=>void,private onError:(message:string)=>void,private onRoads?:(roads:RoadSegment[])=>void|Promise<void>,
+  private onTurnRestrictions?:(rules:RoadTurnRestriction[])=>void|Promise<void>){}
  /** Request road tiles around ferry boarding points without crossing water. */
  considerFerryTerminals(network:FerryNetwork){this.consider(network.ports.map(p=>p.roadAccess??p.position));}
  /** Resolve currently loaded ferry terminals to real road nodes; repeat after tile loads. */
@@ -76,6 +79,7 @@ export class RoadNetworkManager {
  async initialize(point:Point):Promise<RoadGraph>{
   this.initializing=true;
   const manifest=await roadTileManifest();this.tileSize=manifest.tileSize;this.available=new Set(Object.keys(manifest.tiles));
+  this.nativeTurnTiles=new Set(Object.entries(manifest.tiles).filter(([,info])=>info.file.includes('-turns.')).map(([id])=>id));
   this.completeAvailable=new Set(Object.entries(manifest.tiles).filter(([,info])=>!info.partial&&!info.file.startsWith('starter-')).map(([id])=>id));
   const id=tileId(point[0],point[1],this.tileSize);
   const hasNearbyRoad=(maxDistance:number)=>this.graph.nodeKeys.some(key=>{
@@ -108,6 +112,23 @@ export class RoadNetworkManager {
    if(!this.disposed){this.initialized=true;this.initializing=false;this.publishGraph();this.consider([point]);}
    return this.graph;
   }finally{this.initializing=false;}
+ }
+ private requestTurnOverlay(id:string):void{
+  // Metadata for an older loaded static package is small and independent of
+  // the graph memory budget. At most one background request is active.
+  if(this.disposed||typeof window==='undefined'||id.startsWith('local:')||!this.loaded.has(id)||
+   this.nativeTurnTiles.has(id)||this.loadedTurnTiles.has(id)||this.pendingTurnTiles.size||
+   (this.failedTurnUntil.get(id)??0)>Date.now())return;
+  this.pendingTurnTiles.add(id);
+  void loadStaticTurnRestrictions(id,this.tileSize).then(async rules=>{
+   if(this.disposed)return;
+   mergeRoadTurnRestrictions(this.graph,rules);
+   this.loadedTurnTiles.add(id);
+   if(rules.length)await this.onTurnRestrictions?.(rules);
+   diagnostic('roads:turn-overlay',`tile=${id} rules=${rules.length}`);
+  }).catch(error=>{
+   if(!this.disposed){this.failedTurnUntil.set(id,Date.now()+120000);diagnostic('roads:turn-overlay-unavailable',`tile=${id} ${String(error)}`);}
+  }).finally(()=>this.pendingTurnTiles.delete(id));
  }
  private canRequest(id:string):boolean{
   return !this.loaded.has(id)&&!this.queued.has(id)&&(this.failedUntil.get(id)??0)<=Date.now();
@@ -303,7 +324,10 @@ export class RoadNetworkManager {
    for(let j=1;j<=steps;j++)points.push([a[0]+(b[0]-a[0])*j/steps,a[1]+(b[1]-a[1])*j/steps]);}
   this.consider(points);
  }
- consider(points:Point[]){if(this.disposed||this.initializing||!this.canLoadAdditionalRoads())return;
+ consider(points:Point[]){if(this.disposed||this.initializing)return;
+  if(typeof document!=='undefined'&&document.visibilityState==='hidden')return;
+  for(const p of points)if(p.every(Number.isFinite))this.requestTurnOverlay(tileId(p[0],p[1],this.tileSize));
+  if(!this.canLoadAdditionalRoads())return;
   if(typeof document!=='undefined'&&document.visibilityState==='hidden')return;
   const now=Date.now();
   for(const p of points){if(this.queue.length>=MAX_PENDING_TILES)break;
@@ -436,6 +460,7 @@ export class RoadNetworkManager {
   // The routing graph and dispatch worker now own the data; discard the duplicate parsed array.
   releaseRoadTile(id);
   this.scheduleGraphPublish();
+  this.requestTurnOverlay(id);
  }
  dispose(){this.disposed=true;if(this.backgroundTimer!==null){clearTimeout(this.backgroundTimer);this.backgroundTimer=null;}this.priority.clear();this.graphWorker?.terminate();this.graphWorker=null;for(const request of this.workerRequests.values())request.reject(new Error('Road network disposed'));this.workerRequests.clear();if(this.publishTimer!==null){clearTimeout(this.publishTimer);this.publishTimer=null;}this.queue.length=0;this.queued.clear();this.failedUntil.clear();}
 }

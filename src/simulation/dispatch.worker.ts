@@ -567,6 +567,7 @@ function updatePoiIndex(g:RoadGraph,targets:Point[]){
 const roadRole=(h:string)=>h==='motorway'||h==='motorway_link'?'motorway':h==='trunk'||h==='trunk_link'?'trunk':h==='primary'||h==='primary_link'?'primary':h==='secondary'||h==='secondary_link'?'secondary':h==='tertiary'||h==='tertiary_link'?'tertiary':h==='residential'||h==='living_street'?'residential':h==='unclassified'||h==='track'||h==='road'?'rural':h==='service'?'service':null;
 type Init={type:'init';revision:number;plannerPoolEnabled?:boolean};
 type AddRoads={type:'addRoads';revision:number;roads:import('../data/roadTiles').RoadSegment[]};
+type AddTurnRestrictions={type:'addTurnRestrictions';revision:number;rules:import('../data/osmTurnRestrictions').RoadTurnRestriction[]};
 const idleFallbackAt=new Map<string,number>();
 // Prevent deterministic fallback generation from repeatedly selling the
 // same point-to-point ride every few seconds when the map is still small.
@@ -634,7 +635,7 @@ type RouteRequest={type:'routeRequest';revision:number;requestId:number;from:Poi
 type TrafficRerouteRequest={type:'trafficReroute';revision:number;requestId:number;vehicleId:string;
  snapshot:Omit<MovingTrafficSnapshot,'fromNode'|'toNode'>;trafficIncidents:TrafficIncident[]};
 type Dispatch={type:'dispatch';revision:number;now:number;gameNow?:number;taxis:Taxi[];queue:PassengerRequest[];discovered:string[];hq:Point;allowMission:boolean;allowTaxiShift:boolean;allowScout:boolean;stations?:Point[];poiTargets?:Point[];poiMissions?:{vehicleId:string;portId:string;point:Point}[];harbourTargets?:Point[];parkingTargets?:Point[];availableTaxiIds?:string[];depots?:Array<{id:string;position:Point}>;taxiDispatchMode?:TaxiDispatchMode;driverTripPreferences?:Record<string,DriverTripPreference>;driverDutyRemainingSeconds?:Record<string,number>;taxiQuoteEconomies?:Record<string,TaxiQuoteEconomy>;trafficIncidents?:TrafficIncident[];demandPlaces?:PassengerDemandPlace[]};
-self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|FuelPlanRequest|OperationalRouteRequest|TrafficRerouteRequest>)=>{
+self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|AddTurnRestrictions|RouteRequest|FuelPlanRequest|OperationalRouteRequest|TrafficRerouteRequest>)=>{
  const msg=event.data;
  try{
   if(msg.type==='init'){
@@ -650,6 +651,16 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
    self.postMessage({type:'ready',revision:activeRevision});return;
   }
   if(!graph||msg.revision!==activeRevision)return;
+  if(msg.type==='addTurnRestrictions'){
+   mergeRoadTurnRestrictions(graph,msg.rules);
+   // Previous search frontiers may contain turns that were legal before
+   // the live relation-only overlay arrived. Discard these proofs.
+   majorSearches.clear();frontierFailureCache.clear();failedRouteCache.clear();
+   negativeScoutCache.clear();successorNegativeCache.clear();explorerExhaustionProof.clear();
+   regionalMissionQueues.clear();regionalQueueVersions.clear();
+   for(const slot of planningPool)slot.worker.postMessage(msg);
+   return;
+  }
   if(msg.type==='addRoads'){
    for(const road of msg.roads){
     mergeRoadTurnRestrictions(graph,road.turnRestrictions);

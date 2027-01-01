@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {parseRoadElements,localRegionId,localRegionBounds,localRegionIdsForBounds,roadsInBounds} from './osmRoadSource';
+import {parseRoadElements,localRegionId,localRegionBounds,localRegionIdsForBounds,roadsInBounds,staticTurnRestrictionQuery} from './osmRoadSource';
 const nodes=[
  {type:'node' as const,id:1,lon:23.7,lat:37.9},
  {type:'node' as const,id:2,lon:23.701,lat:37.9},
@@ -24,6 +24,11 @@ describe('local OpenStreetMap road import',()=>{
 });
 
 describe('deterministic real road region coverage',()=>{
+ it('requests only bounded turn relations for older static packages',()=>{
+  const query=staticTurnRestrictionQuery('237_379');
+  expect(query).toContain('rel["type"');expect(query).toContain('37.89800,23.69800,38.00200,23.80200');
+  expect(query).not.toContain('highway');expect(()=>staticTurnRestrictionQuery('99999_379')).toThrow();
+ });
  it('the same cell always requests the same full bounds',()=>{
   const id=localRegionId([23.701,37.971]);
   expect(localRegionId([23.709,37.979])).toBe(id);
