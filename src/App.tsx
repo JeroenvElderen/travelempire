@@ -71,7 +71,7 @@ import type {DepotUpgradeKind,DepotFinanceRecord} from './simulation/taxi';
 import type {EconomyUpgrade} from "./simulation/taxi";
 import {loadFleet,saveFleet,tickTaxi,DRIVER_COST,nearest,route,routeFromDirectedRoad,vehicleRoadApproach,directedRoadLeg,type RoadGraph,type FleetState, type Taxi, type PassengerRequest,meters,type FinancialTransaction} from "./simulation/taxi";
 import {registerNewRoadDistance} from './simulation/explorerDiscoveryDistance';
-import {passengerRouteIssue,watchPassengerProgress,type PassengerProgressWatch} from './simulation/passengerRouteRecovery';
+import {passengerRouteIssue,watchPassengerProgress,passengerRecoveryEligible,passengerRecoveryDelay,passengerRecoveryAnchor,passengerRecoverySnapshot,samePassengerRecoverySnapshot,type PassengerProgressWatch} from './simulation/passengerRouteRecovery';
 import {adoptTaxiTrafficDetour,type TaxiTrafficDetour,type MovingTrafficSnapshot} from './simulation/taxiTrafficReroute';
 import {createDepotStarterExplorers,reconcileDepotStarterExplorers,type DepotStarterAnchor} from './simulation/depotStarterExplorers';
 import {missingDepotAccessSeeds} from './simulation/depotRoadSeeds';
@@ -452,7 +452,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
  const routeSequenceRef=useRef(0);
  // Per-passenger-job progress tracking, never persisted in a fleet save.
  const passengerRouteWatchRef=useRef(new Map<string,PassengerProgressWatch&{
-  job:string;status:'TO_PICKUP'|'TO_DROPOFF';lastAttemptAt:number;pending:boolean
+  job:string;status:'TO_PICKUP'|'TO_DROPOFF';lastAttemptAt:number;pending:boolean;attempts:number;requestId?:number
  }>());
  // Ignore dispatcher responses computed before a manual vehicle reset.
  const trafficDetourPendingRef=useRef(new Map<number,{vehicleId:string;requestedAt:number;
@@ -1002,7 +1002,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
        result.plan!.savedSeconds)}:old;
     });
     const watch=passengerRouteWatchRef.current.get(pending.vehicleId);
-    if(watch){watch.lastProgressAt=Date.now();watch.pending=false;}
+    if(watch){watch.lastProgressAt=Date.now();watch.pending=false;watch.attempts=0;if(watch.requestId!==undefined)pendingRoutesRef.current.delete(watch.requestId);watch.requestId=undefined;}
     diagnostic('taxi:traffic-detour',
      `taxi=${pending.vehicleId} status=${snapshot.status} saving=${Math.round(result.plan.savedSeconds)}s previous=${Math.round(result.plan.previousSeconds)}s new=${Math.round(result.plan.proposedSeconds)}s edges=${result.plan.edgeIds.length} compute=${Math.round(result.durationMs??0)}ms`);
     return;
@@ -1127,6 +1127,9 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
        // because a worker snapshot temporarily lacks that road ID.
        const activeRoadId=t.edgeIds[t.leg];
        if(!assigned.routeInvalid&&activeRoadId&&(t.waitingForRoadData||roadLengthByIdRef.current.has(activeRoadId)))return t;
+       // Ignore an invalidation computed before the vehicle reached a new
+       // leg or moved away from the verified recovery junction.
+       if(assigned.routeInvalid&&meters(assigned.position,t.position)>.5)return t;
        if(t.distanceIntoLeg>0.01&&activeRoadId&&roadLengthByIdRef.current.has(activeRoadId)){
         return {...t,path:t.path.slice(0,t.leg+2),edgeIds:t.edgeIds.slice(0,t.leg+1),explorationStopPending:true};
        }
@@ -1291,7 +1294,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
    const candidates=taxis.filter(t=>
     (!t.kind||t.kind==='taxi')&&
     (t.status==='TO_PICKUP'||t.status==='TO_DROPOFF')&&
-    !t.ferryTrip&&!passengerRouteIssue(t)&&
+    !t.ferryTrip&&!t.waitingForRoadData&&!t.routeInvalid&&!passengerRouteIssue(t)&&
     t.edgeIds.length-t.leg>=2&&t.edgeIds.length-t.leg<=4000&&
     !passengerRouteWatchRef.current.get(t.id)?.pending
    ).sort((a,b)=>{
@@ -1903,79 +1906,88 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
        fuelExpense:(t.fuelExpense??0)+cost,refillDestination:undefined,refillAtDepot:undefined,refillUntil:undefined,refillRequested:false};
      }
 
-     // Stalled passenger jobs are replanned on the existing routing worker.
-     // No geometrical shortcuts: directed OSM edges (and discovered passenger
-     // roads for drop-off legs) are always authoritative.
+     // A single, bounded recovery request per passenger job. Streamed
+     // road data and genuine operation waits never count as a stall.
      if(passengerTaxi&&(delivered.status==='TO_PICKUP'||delivered.status==='TO_DROPOFF')){
       const status=delivered.status;
-      const job=delivered.activeJobId??'legacy:'+String(delivered.pickup)+':'+String(delivered.dropoff);
+      const snapshot=passengerRecoverySnapshot(delivered);
+      const job=snapshot.job;
       const previous=passengerRouteWatchRef.current.get(delivered.id);
-      const fresh=!previous||previous.job!==job||previous.status!==status;
-      const progress=watchPassengerProgress(fresh?undefined:previous,delivered,now);
-      const watch=fresh?
-       {...progress,job,status,lastAttemptAt:0,pending:false}:previous!;
-      const issue=passengerRouteIssue(delivered);
-      if(!fresh&&progress.lastProgressAt!==watch.lastProgressAt)watch.pending=false;
-      // Preserve the watch object used by outstanding worker callbacks.
-      Object.assign(watch,progress);
-      passengerRouteWatchRef.current.set(delivered.id,watch);
-      const targetPosition=status==='TO_PICKUP'?delivered.pickup:delivered.dropoff;
-      const alreadyAtTarget=!!targetPosition&&meters(delivered.position,targetPosition)<=12;
-      const stalled=now-watch.lastProgressAt>12000;
-      // A route request lost during a worker reset must not block recovery forever.
-      if(watch.pending&&now-watch.lastAttemptAt>18000)watch.pending=false;
-      if(((issue&&!alreadyAtTarget)||stalled)&&now-watch.lastAttemptAt>=15000&&!watch.pending){
-       const target=status==='TO_PICKUP'?delivered.pickup:delivered.dropoff;
-       const worker=dispatchWorkerRef.current;
-       if(target&&worker&&workerReadyRef.current){
-        const currentEdge=delivered.edgeIds[delivered.leg];
-        const segmentStart=delivered.path[delivered.leg];
-        const segmentEnd=delivered.path[delivered.leg+1];
-        if(!currentEdge||!segmentStart||!segmentEnd){
-         // Without the real current OSM edge ID, a nearest-node recovery
-         // could switch the taxi from an underpass onto an overpass.
-         watch.lastAttemptAt=now;
-         diagnostic('taxi:route-anchor-unavailable',
-          `taxi=${delivered.name} id=${delivered.id} reason=missing-active-road edge=${currentEdge??'none'}`);
-         networkRef.current?.consider([delivered.position,target]);
-         return delivered;
-        }
-        watch.lastAttemptAt=now;
-        watch.pending=true;
-        const requestId=++routeSequenceRef.current;
-        const from:[number,number]=[...delivered.position];
-        diagnostic('taxi:route-recovery-request',
-         `taxi=${delivered.name} id=${delivered.id} job=${job} status=${status} reason=${issue??'stalled'} leg=${delivered.leg} edge=${delivered.edgeIds[delivered.leg]??'none'} from=${from.join(',')} target=${target.join(',')}`);
-        pendingRoutesRef.current.set(requestId,{
-         vehicleId:delivered.id,position:from,status,
-         onResult:(path,edgeIds,routeReason)=>{
-          watch.pending=false;
-          const valid=!!path&&!!edgeIds&&path.length>1&&edgeIds.length===path.length-1&&
-           meters(path[0],from)<=15&&meters(path[path.length-1],target)<=100;
-          diagnostic(valid?'taxi:route-recovered':'taxi:route-recovery-unavailable',
-           `taxi=${delivered.name} id=${delivered.id} job=${job} status=${status} reason=${routeReason??issue??'stalled'} ${valid?`newEdges=${edgeIds?.length}`:'no connected route (or unsafe snap)'}`);
-          if(!valid){
-           networkRef.current?.consider([from,target]);
-           return;
-          }
-          setFleet(latest=>({...latest,taxis:latest.taxis.map(vehicle=>
-           vehicle.id===delivered.id&&vehicle.status===status&&
-           (vehicle.activeJobId??'legacy:'+String(vehicle.pickup)+':'+String(vehicle.dropoff))===job&&
-           meters(vehicle.position,from)<=15
-            ?{...vehicle,path:path!,edgeIds:edgeIds!,leg:0,distanceIntoLeg:0,speedKph:0,routeInvalid:false}
-            :vehicle
-          )}));
-          watch.lastProgressAt=Date.now();
-         }
-        });
-        worker.postMessage({type:'routeRequest',revision:graphRevisionRef.current,
-         requestId,from,to:target,discoveredOnly:status==='TO_DROPOFF',allowTaxiOnly:true,
-         activeRoad:{edgeId:currentEdge,start:segmentStart,end:segmentEnd}});
+      if(!passengerRecoveryEligible(delivered,now)){
+       if(previous?.requestId!==undefined)pendingRoutesRef.current.delete(previous.requestId);
+       passengerRouteWatchRef.current.delete(delivered.id);
+      }else{
+       const fresh=!previous||previous.job!==job||previous.status!==status;
+       const progress=watchPassengerProgress(fresh?undefined:previous,delivered,now);
+       const watch=fresh?{...progress,job,status,lastAttemptAt:0,pending:false,attempts:0,requestId:undefined as number|undefined}:previous!;
+       if(fresh||progress.lastProgressAt!==watch.lastProgressAt){
+        if(previous?.requestId!==undefined)pendingRoutesRef.current.delete(previous.requestId);
+        watch.pending=false;watch.requestId=undefined;watch.attempts=0;watch.lastAttemptAt=0;
        }
+       Object.assign(watch,progress);
+       passengerRouteWatchRef.current.set(delivered.id,watch);
+       if(watch.pending&&now-watch.lastAttemptAt>18000){
+        if(watch.requestId!==undefined)pendingRoutesRef.current.delete(watch.requestId);
+        watch.pending=false;watch.requestId=undefined;
+       }
+       const issue=passengerRouteIssue(delivered);
+       const target=status==='TO_PICKUP'?delivered.pickup:delivered.dropoff;
+       const alreadyAtTarget=!!target&&meters(delivered.position,target)<=12;
+       const pickupWaiting=status==='TO_PICKUP'&&!issue&&delivered.leg===delivered.edgeIds.length;
+       const stalled=now-watch.lastProgressAt>=30000;
+       if(pickupWaiting&&delivered.pickupRouteRetryAt&&delivered.dropoff&&now-watch.lastAttemptAt>=15000){
+        // The actual pickup succeeded. Stream the missing onward route,
+        // not another route back to the same pickup node.
+        networkRef.current?.consider([delivered.position,delivered.dropoff]);
+        watch.lastAttemptAt=now;
+       }
+       if(!pickupWaiting&&((issue&&!alreadyAtTarget)||delivered.routeInvalid||stalled)&&
+          now-watch.lastAttemptAt>=passengerRecoveryDelay(watch.attempts)&&!watch.pending){
+        const worker=dispatchWorkerRef.current;
+        if(target&&worker&&workerReadyRef.current){
+         watch.lastAttemptAt=now;watch.attempts++;
+         const approach=passengerRecoveryAnchor(graph,delivered);
+         if(!approach){
+          diagnostic('taxi:route-anchor-unavailable',`taxi=${delivered.name} id=${delivered.id} reason=no-exact-directed-anchor`);
+          networkRef.current?.consider([delivered.position,target]);
+         }else{
+          watch.pending=true;
+          const requestId=++routeSequenceRef.current;
+          watch.requestId=requestId;
+          const from:[number,number]=[...delivered.position];
+          diagnostic('taxi:route-recovery-request',
+           `taxi=${delivered.name} id=${delivered.id} job=${job} status=${status} reason=${issue??(delivered.routeInvalid?'invalid-turn':'stalled')} attempt=${watch.attempts}`);
+          pendingRoutesRef.current.set(requestId,{
+           vehicleId:delivered.id,position:from,status,
+           onResult:(path,edgeIds,routeReason)=>{
+            if(passengerRouteWatchRef.current.get(delivered.id)!==watch||watch.requestId!==requestId)return;
+            watch.pending=false;watch.requestId=undefined;
+            const valid=!!path&&!!edgeIds&&path.length>1&&edgeIds.length===path.length-1&&
+             meters(path[0],from)<=.5&&meters(path[path.length-1],target)<=100;
+            diagnostic(valid?'taxi:route-recovered':'taxi:route-recovery-unavailable',
+             `taxi=${delivered.name} id=${delivered.id} job=${job} status=${status} reason=${routeReason??issue??'stalled'} attempt=${watch.attempts}`);
+            if(!valid){networkRef.current?.consider([from,target]);return;}
+            setFleet(latest=>({...latest,taxis:latest.taxis.map(vehicle=>
+             vehicle.id===delivered.id&&samePassengerRecoverySnapshot(vehicle,snapshot)&&
+             passengerRecoveryEligible(vehicle,Date.now())
+              ?{...vehicle,path:path!,edgeIds:edgeIds!,leg:0,distanceIntoLeg:0,speedKph:0,routeInvalid:false,pickupRouteRetryAt:undefined}
+              :vehicle
+            )}));
+           }
+          });
+          worker.postMessage({type:'routeRequest',revision:graphRevisionRef.current,
+           requestId,from,to:target,discoveredOnly:status==='TO_DROPOFF',allowTaxiOnly:true,approach});
+         }
+        }
+       }
+       // No invalid route may silently end an active fare.
+       if(issue&&!alreadyAtTarget)return {...delivered,speedKph:0,routeInvalid:true};
       }
-      // Do not silently end an active fare because its saved path is corrupt.
-      if(issue&&!alreadyAtTarget)return delivered;
-     }else passengerRouteWatchRef.current.delete(delivered.id);
+     }else{
+      const previous=passengerRouteWatchRef.current.get(delivered.id);
+      if(previous?.requestId!==undefined)pendingRoutesRef.current.delete(previous.requestId);
+      passengerRouteWatchRef.current.delete(delivered.id);
+     }
      const routeStarted=performance.now();
      // Refuel according to the shortest reachable road route, not a fixed tank percentage.
      // Cache routing for 10 seconds to avoid expensive pathfinding on every simulation tick.

@@ -17,7 +17,7 @@ import {resolvePurpleExplorerStart,prependPurpleStart} from './explorerStart';
 import {planSpecialistMission,usesAutopilotRoutePlanner} from './explorerPlanCore';
 import {explorerWaitingForRoads} from './explorerParking';
 import {validateExplorerMission} from './explorerMissionValidation';
-import {canRetryStalledExplorer,evaluateExplorerRoute,safeExplorerRoutePrefix,explorerFerryEligible,explorerMovementEligible,watchExplorerProgress,
+import {canRetryStalledExplorer,evaluateExplorerRoute,safeExplorerRoutePrefix,explorerFerryEligible,explorerMovementEligible,watchExplorerProgress,explorerRecoveryJunction,
  type ExplorerExhaustionProof,type ExplorerProgressWatch,type ExplorerRouteHealth} from './explorerRecoveryController';
 import {explorerPlannerIdleQuota,explorerPlannerResultCurrent,explorerRemainingEdges,explorerSuccessorDue,explorerSuccessorUrgent,reserveExplorerDiscoveries,pendingExplorerRoads} from './explorerAutopilot';
 import type {ExplorerRecoveryEvent} from './explorerOperations';
@@ -926,6 +926,13 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|AddTurnRestrictio
      explorerProgressWatch.delete(vehicle.id);
      continue;
     }
+    // Mid-road invalidation must retain its directed anchor. The movement
+    // guard either completes the real segment or holds it until data changes.
+    if(vehicle.distanceIntoLeg>.01){
+     explorerProgressWatch.delete(vehicle.id);
+     explorerRecoveryReason.set(vehicle.id,'invalid-mid-road-awaiting-legal-exit:'+health.reason);
+     continue;
+    }
     // Never drive an invalid saved direction or jump to a nearby level.
     taxis[i]={...vehicle,status:'IDLE',routeInvalid:true,
      path:[],edgeIds:[],discoveryEdgeIds:[],escapeTransitEdgeIds:[],
@@ -953,9 +960,8 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|AddTurnRestrictio
     if(sample.stalledMs===0)explorerRecoveryReason.delete(vehicle.id);
     continue;
    }
-   const start=purpleStartNear(vehicle.position,explored,vehicle);
-   const node=start?activeGraph.nodes.get(start.node):undefined;
-   if(!node||meters(node,vehicle.position)>3){
+   const node=explorerRecoveryJunction(activeGraph,vehicle,explored);
+   if(!node){
     // Never restart midway through a one-way or undiscovered segment.
     explorerRecoveryReason.set(vehicle.id,'stalled-awaiting-legal-purple-junction');
     continue;

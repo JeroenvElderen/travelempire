@@ -9,6 +9,7 @@ export function shouldAutomaticallyRecover(vehicle:Taxi,stalledMs:number):boolea
  if(vehicle.recoveryPending||vehicle.ferryTrip)return false;
  if(vehicle.status==='PAUSED'||vehicle.status==='REFUELLING'||vehicle.status==='SERVICING')return false;
  if(energyPercent(vehicle)<=0)return true;
+ if(vehicle.waitingForRoadData||vehicle.routeInvalid)return false;
  const passengerTaxi=!vehicle.kind||vehicle.kind==='taxi';
  if(!passengerTaxi)return false;
  if(vehicle.scheduledShiftParked||vehicle.shiftParked||vehicle.restStopId||

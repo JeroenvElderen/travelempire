@@ -17,6 +17,7 @@ export function vehicleActivity(t:Taxi):VehicleActivity{
   return hotel?{icon:'🛏️',label:'Going to hotel'}:{icon:'🅿️',label:'Going to parking'};
  }
  if(t.refillRequested||t.refillDestination)return {icon:(t.vehicleFuel??'').toLowerCase().includes('electric')?'🔋':'⛽',label:'Going to fuel / charging station'};
+ if(t.routeInvalid&&['TO_PICKUP','TO_DROPOFF','EXPLORING','RETURNING'].includes(t.status))return {icon:'↻',label:t.pickupRouteRetryAt?'Waiting for passenger route':'Waiting for legal route'};
  if(t.status==='TO_PICKUP')return {icon:'🚕',label:'Picking up passenger'};
  if(t.status==='TO_DROPOFF')return {icon:'👤',label:'Driving passenger'};
  if(t.status==='EXPLORING')return {icon:'🧭',label:'Exploring roads'};

@@ -3,13 +3,13 @@
  * heavy tow trucks, or cancellation of real operational/ferry travel.
  */
 import {forbiddenRoadTurn} from './roadTurnRules';
-import {meters,vehicleRoadApproach,type Point,type RoadGraph,type Taxi} from './taxi';
+import {directedRoadLeg,meters,vehicleRoadApproach,type Point,type RoadGraph,type Taxi} from './taxi';
 
 type ActiveExplorer=Pick<Taxi,'kind'|'status'|'position'|'path'|'edgeIds'|'leg'|
  'distanceIntoLeg'|'scoutingRuns'|'deliveryUntil'|'refillRequested'|
  'refillDestination'|'serviceDestination'|'serviceUntil'|'refillUntil'|
  'recoveryPending'|'ferryTrip'|'shiftParked'|'restStopId'|
- 'explorerRole'|'discoveryEdgeIds'|'escapeTransitEdgeIds'|'lastRoadFrom'|'lastRoadTo'|'lastRoadId'>;
+ 'explorerRole'|'discoveryEdgeIds'|'escapeTransitEdgeIds'|'lastRoadFrom'|'lastRoadTo'|'lastRoadId'|'waitingForRoadData'>;
 export type ExplorerRouteHealth=
  {state:'valid';reason:'connected-directed-route'}|
  {state:'waiting-for-tiles';reason:'saved-route-tiles-loading'|'discovery-state-loading';edgeId:string}|
@@ -29,7 +29,7 @@ export function explorerMovementEligible(
  vehicle:ActiveExplorer,now:number,energyPercent:number,
 ):boolean{
  return vehicle.kind==='explorer'&&vehicle.status==='EXPLORING'&&
-  !vehicle.ferryTrip&&!vehicle.recoveryPending&&!vehicle.refillRequested&&
+  !vehicle.waitingForRoadData&&!vehicle.ferryTrip&&!vehicle.recoveryPending&&!vehicle.refillRequested&&
   !vehicle.refillDestination&&!vehicle.serviceDestination&&!vehicle.shiftParked&&
   !vehicle.restStopId&&!(vehicle.deliveryUntil&&vehicle.deliveryUntil>now)&&
   !(vehicle.refillUntil&&vehicle.refillUntil>now)&&
@@ -250,4 +250,18 @@ export function canRetryStalledExplorer(
  const allowed=attempts<2&&(reset||now-lastAt>=60000);
  return {allowed,next:{attempts:attempts+(allowed?1:0),firstAt,
   lastAt:allowed?now:lastAt}};
+}
+
+/** A stall may restart at an exact directed, discovered junction only.
+ * Never reinterpret a point halfway along a segment as a nearby crossing. */
+export function explorerRecoveryJunction(graph:RoadGraph,vehicle:ActiveExplorer,discovered:ReadonlySet<string>):string|null{
+ if(vehicle.distanceIntoLeg>.01||vehicle.waitingForRoadData)return null;
+ const incoming=vehicleRoadApproach(graph,vehicle);
+ const id=vehicle.edgeIds[vehicle.leg],a=vehicle.path[vehicle.leg],b=vehicle.path[vehicle.leg+1];
+ const active=a&&b&&id?directedRoadLeg(graph,id,a,b):undefined;
+ const node=incoming?.toNode??active?.fromNode;
+ if(!node||!graph.nodes.has(node)||meters(graph.nodes.get(node)!,vehicle.position)>.5)return null;
+ const legal=(graph.edges.get(node)??[]).some(e=>e.meters>0&&!e.taxiOnly&&discovered.has(e.id)&&
+  (!incoming||!forbiddenRoadTurn(graph,incoming.fromNode,incoming.toNode,e.to,undefined,false,e.id,incoming.edgeId)));
+ return legal?node:null;
 }

@@ -116,6 +116,10 @@ export type Taxi = {
   escapeTransitEdgeIds?: string[];
   /** Worker explicitly rejected a disconnected or invalid legacy route. */
   routeInvalid?:boolean;
+  /** Wall-clock retry deadline for pickup-to-dropoff routing; never cancels a fare. */
+  pickupRouteRetryAt?:number;
+  /** Throttle operational rerouting while the same illegal turn remains blocked. */
+  blockedRouteRetryAt?:number;
   /** Keep a saved journey paused at its true position until its OSM edge arrives. */
   waitingForRoadData?:boolean;
   speedKph?: number;
@@ -1286,11 +1290,11 @@ export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=
    return {taxi:t,crossed,distanceMeters,waitingForRoadData:true};
   }
   t.waitingForRoadData=undefined;
+  const next=anchorAt(t.leg);
+  if(realRoadId(activeId)&&!next){t.speedKph=0;return {taxi:t,crossed,distanceMeters,blockedTurn:true};}
   if(t.distanceIntoLeg<=.01){
    const incoming=vehicleRoadApproach(graph,t);
-   const next=anchorAt(t.leg);
-   const realId=realRoadId(activeId);
-   if((realId&&!next)||next&&incoming&&(incoming.toNode!==next.fromNode||
+   if(next&&incoming&&(incoming.toNode!==next.fromNode||
     forbiddenRoadTurn(graph,incoming.fromNode,incoming.toNode,next.toNode,undefined,!t.kind||t.kind==='taxi',next.edgeId,incoming.edgeId))){
     t.speedKph=0;return {taxi:t,crossed,distanceMeters,blockedTurn:true};
    }
@@ -1301,6 +1305,7 @@ export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=
   t.speedKph=step.speed*3.6;
   t.distanceIntoLeg+=step.distance;
   distanceMeters+=step.distance;
+  if(step.distance>0){t.routeInvalid=undefined;t.blockedRouteRetryAt=undefined;}
   const fraction=length>0?clamp(t.distanceIntoLeg/length,0,1):1;
   t.position=[a[0]+(b[0]-a[0])*fraction,a[1]+(b[1]-a[1])*fraction];
   time-=step.seconds;
@@ -1318,6 +1323,15 @@ export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=
 }
 export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoads?:Set<string>,gameAt=trafficGameTime(),speedMultiplier=1):{taxi:Taxi;earned:number;finished:boolean;discovered:string[];distanceMeters:number}{
  if(taxi.status==='IDLE'||taxi.status==='REFUELLING'||taxi.status==='PAUSED')return{taxi,earned:0,finished:false,discovered:[],distanceMeters:0};
+ const passenger=taxi.status==='TO_PICKUP'||taxi.status==='TO_DROPOFF';
+ // A corrupt saved itinerary must not become an instant paid arrival.
+ if(passenger&&(!taxi.path.length||taxi.edgeIds.length!==taxi.path.length-1||!Number.isInteger(taxi.leg)||taxi.leg<0||taxi.leg>taxi.edgeIds.length||!Number.isFinite(taxi.distanceIntoLeg)||taxi.distanceIntoLeg<0||taxi.leg===taxi.edgeIds.length&&meters(taxi.position,taxi.path[taxi.leg])>.5))
+  return {taxi:{...taxi,speedKph:0,routeInvalid:true},earned:0,finished:false,discovered:[],distanceMeters:0};
+ const passengerTarget=taxi.status==='TO_PICKUP'?taxi.pickup:taxi.dropoff;
+ if(passenger&&taxi.leg===taxi.edgeIds.length&&passengerTarget&&meters(taxi.position,passengerTarget)>100)
+  return {taxi:{...taxi,speedKph:0,routeInvalid:true},earned:0,finished:false,discovered:[],distanceMeters:0};
+ if(taxi.status==='TO_PICKUP'&&taxi.leg===taxi.edgeIds.length&&taxi.pickupRouteRetryAt&&Date.now()<taxi.pickupRouteRetryAt)
+  return {taxi,earned:0,finished:false,discovered:[],distanceMeters:0};
  setTrafficGameTime(gameAt);
  const advanced=advanceTaxi(taxi,graph,seconds,gameAt,speedMultiplier);
  // Only completed graph edges are discovered. advanceTaxi reports an edge
@@ -1355,18 +1369,22 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
  // Final movement guard: saved or asynchronous routes must not perform an
  // illegal reversal even if they escaped the current dispatch validator.
  if(advanced.blockedTurn){
-  if(t.kind==='explorer'){
+  if(t.kind==='explorer'&&t.distanceIntoLeg<=.01){
    t={...t,status:'IDLE',path:[],edgeIds:[],leg:0,distanceIntoLeg:0,speedKph:0,
     routeInvalid:true,discoveryEdgeIds:[],escapeTransitEdgeIds:[],journeyEdges:[],
     explorationStopPending:undefined};
-  }else{
+  }else if(passenger||t.kind==='explorer'){
+   // The async passenger watchdog owns rerouting. Hold the exact road
+   // and actual job instead of a synchronous search on every frame.
+   t={...t,speedKph:0,routeInvalid:true};
+  }else if(!t.blockedRouteRetryAt||Date.now()>=t.blockedRouteRetryAt){
    const approach=vehicleRoadApproach(graph,t),destination=t.path.at(-1);
    const target=destination?nearest(graph,destination):'';
    const onward=approach&&target?(t.status==='TO_DROPOFF'&&_discoveredRoads?
     routeDiscovered(graph,approach.toNode,target,_discoveredRoads,approach.fromNode,true):
     route(graph,approach.toNode,target,approach.fromNode,!t.kind||t.kind==='taxi')):null;
-   if(onward&&onward.edgeIds.length)t={...t,path:onward.path,edgeIds:onward.edgeIds,leg:0,distanceIntoLeg:0,routeInvalid:false};
-   else t={...t,speedKph:0,routeInvalid:true};
+   if(onward&&onward.edgeIds.length)t={...t,path:onward.path,edgeIds:onward.edgeIds,leg:0,distanceIntoLeg:0,routeInvalid:false,blockedRouteRetryAt:undefined};
+   else t={...t,speedKph:0,routeInvalid:true,blockedRouteRetryAt:Date.now()+15000};
   }
   return {taxi:t,earned:0,finished:false,discovered:newlyDiscovered,distanceMeters:advanced.distanceMeters};
  }
@@ -1386,6 +1404,8 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
    discovered:[],distanceMeters:advanced.distanceMeters};
  }
  if(t.leg<t.path.length-1)return{taxi:t,earned:0,finished:false,discovered:newlyDiscovered,distanceMeters:advanced.distanceMeters};
+ if(passenger&&passengerTarget&&meters(t.position,passengerTarget)>100)
+  return {taxi:{...t,speedKph:0,routeInvalid:true},earned:0,finished:false,discovered:newlyDiscovered,distanceMeters:advanced.distanceMeters};
  if(t.status==='TO_PICKUP'&&t.dropoff){
   const approach=vehicleRoadApproach(graph,t);
   const from=approach?.toNode??nearest(graph,t.position),to=nearest(graph,t.dropoff);
@@ -1410,7 +1430,7 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
     passengerPickupSatisfaction({createdAt:t.jobPickupCreatedAt,
      pickupDeadlineAt:t.jobPickupDeadlineAt,passengerType:t.jobPassengerType,
      pickupPlaceKind:t.jobPickupPlaceKind},Date.now(),0):undefined;
-   t={...t,status:'TO_DROPOFF',path:next.path,edgeIds:next.edgeIds,leg:0,distanceIntoLeg:0,
+   t={...t,status:'TO_DROPOFF',path:next.path,edgeIds:next.edgeIds,leg:0,distanceIntoLeg:0,routeInvalid:undefined,pickupRouteRetryAt:undefined,
     jobCustomerSatisfaction:actualSatisfaction,
     jobTrafficDelaySeconds:Math.round(estimatedTrafficDelaySeconds),
     fare:pricedPassengerFare(actualMeters,t.jobSurgeMultiplier??1),
@@ -1418,6 +1438,9 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
     jobTripType:actualMeters>=50000?'intercity':actualMeters>=10000?'regional':'local'};
    return{taxi:t,earned:0,finished:false,discovered:newlyDiscovered,distanceMeters:advanced.distanceMeters};
   }
+  // The pickup was reached, but there is currently no directed passenger
+  // route. Keep the booking alive and retry at most once per 15 seconds.
+  return {taxi:{...t,speedKph:0,routeInvalid:true,pickupRouteRetryAt:Date.now()+15000},earned:0,finished:false,discovered:newlyDiscovered,distanceMeters:advanced.distanceMeters};
  }
  if(t.status==='RETURNING'&&t.pauseAtHome){
   // A scheduled taxi may only display Zzz when its final road node is
@@ -1448,7 +1471,7 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
   t.jobCustomerSatisfaction:undefined;
  const discovered=t.kind==='explorer'?[...new Set(t.journeyEdges??[])]:[];
  t={...t,status:'IDLE',path:[],edgeIds:[],leg:0,distanceIntoLeg:0,
-  pickup:undefined,dropoff:undefined,fare:0,activeJobId:undefined,
+  pickup:undefined,dropoff:undefined,fare:0,activeJobId:undefined,pickupRouteRetryAt:undefined,routeInvalid:undefined,waitingForRoadData:undefined,
   recoveryTransitOnly:undefined,repositionTarget:undefined,coverageRegionId:undefined,repositionStopPending:undefined,jobSurgeMultiplier:undefined,
   jobDistanceMeters:undefined,jobTripType:undefined,jobPassengerType:undefined,jobPassengerCount:undefined,jobPickupPlaceKind:undefined,jobPickupPlaceName:undefined,
   jobPickupCreatedAt:undefined,jobPickupDeadlineAt:undefined,jobEstimatedPickupSeconds:undefined,
