@@ -36,3 +36,19 @@ export async function writeMobilityProgress(company:string,data:MobilitySave):Pr
   });
  }finally{db.close()}
 }
+
+/** Delete only one company's walking and cycling discovery records. */
+export async function clearMobilityProgress(company:string):Promise<void>{
+ const db=await open();
+ try{
+  await new Promise<void>((resolve,reject)=>{
+   const tx=db.transaction(STORE,'readwrite');
+   const records=tx.objectStore(STORE);
+   records.delete(company+':walk');
+   records.delete(company+':cycle');
+   tx.oncomplete=()=>resolve();
+   tx.onerror=()=>reject(tx.error);
+   tx.onabort=()=>reject(tx.error);
+  });
+ }finally{db.close();}
+}

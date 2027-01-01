@@ -1,0 +1,19 @@
+/* Direct restart action matches the existing floating map controls. */
+.nav-v216 .game-restart-button{
+ display:inline-flex;align-items:center;justify-content:center;gap:7px;flex-shrink:0;
+ min-height:36px;padding:0 12px;border:1px solid #ba94ee78;border-radius:20px;
+ color:#f0d8e6;background:rgba(38,27,54,.85);font-size:12px;font-weight:650;
+ white-space:nowrap;cursor:pointer;
+}
+.nav-v216 .game-restart-button:hover,.nav-v216 .restart-game-nav:hover{color:#ffd4d4;border-color:#e98a9c}
+.nav-v216 .game-restart-button:focus-visible,.nav-v216 .restart-game-nav:focus-visible{outline:2px solid #d8b5ff;outline-offset:3px}
+.nav-v216 .navigation .restart-game-nav{color:#f3b2bb}
+.nav-v216 .company-v3-settings-danger .danger-button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
+@media(max-width:800px){
+ .nav-v216 .game-restart-button{width:38px;height:38px;min-height:38px;flex:0 0 38px;padding:0;border-radius:22px;box-shadow:0 5px 17px #0005}
+ .nav-v216 .game-restart-button span{display:none}
+ .nav-v216.nav-map-mode .world-minimal-topbar:has(.game-restart-button) .world-minimal-date{overflow:hidden;flex:0 1 auto;min-width:0}
+}
+@media(max-width:390px){
+ .nav-v216 .game-restart-button{width:36px;flex-basis:36px}
+}

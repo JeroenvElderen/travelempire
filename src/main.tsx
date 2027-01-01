@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./styles.css";
 import "./territory-rendering.css";
+import { finishPendingGameRestart } from "./gameRestart";
 import { registerOfflineCache } from "./data/registerOfflineCache";
 import {retryTravelEmpire,startupErrorMessage} from "./startupRecovery";
 
@@ -39,7 +40,7 @@ function StartupFailure({error}:{error:unknown}){
     {startupErrorMessage(error)}
    </p>
    <p style={{color:'#c4d3db',lineHeight:1.55}}>
-    Your company, fleet and discoveries have not been reset.
+    Your local saves are preserved during ordinary reloads. A confirmed restart clears your previous company.
    </p>
    <button type="button" style={buttonStyle} onClick={retryTravelEmpire}>
     Reload latest game
@@ -80,11 +81,11 @@ const startTimeout=window.setTimeout(()=>{
 },45000);
 // Do not import App statically: a missing rolling-deployment chunk should
 // show an actionable error rather than leave the HTML timeout on screen.
-void import("./App").then(({default:App})=>{
+void finishPendingGameRestart().then(async startNewGame=>({startNewGame,App:(await import("./App")).default})).then(({App,startNewGame})=>{
  window.clearTimeout(startTimeout);
  registerOfflineCache();
  root.render(<React.StrictMode>
-  <StartupErrorBoundary><App/></StartupErrorBoundary>
+  <StartupErrorBoundary><App startNewGame={startNewGame}/></StartupErrorBoundary>
  </React.StrictMode>);
 }).catch(error=>{
  window.clearTimeout(startTimeout);
