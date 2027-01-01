@@ -33,7 +33,7 @@ import type {RoadTurnRestriction} from '../data/osmTurnRestrictions';
  * overlapping tile can add signed-turn metadata to a previously loaded road. */
 export function mergeRoadTurnRestrictions(graph:RoadGraph,rules:readonly RoadTurnRestriction[]|undefined):void{
  if(!rules?.length)return;
- const index=graph.turnRestrictions??=new Map();
+ const index=graph.turnRestrictions??=new Map<string,RoadTurnRestriction[]>();
  for(const rule of rules){
   const key=String(rule.via),list=index.get(key)??[];
   if(!list.some(r=>r.fromWay===rule.fromWay&&r.mode===rule.mode&&r.restriction===rule.restriction&&

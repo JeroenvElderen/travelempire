@@ -36,4 +36,5 @@ jobs:
           git add -f public/data/roads/tiles/athens-*-turns.v2.jsonl.gz
           if git diff --cached --quiet; then exit 0; fi
           git commit -m "Update Greater Athens OSM roads with posted turn restrictions"
+          git pull --rebase origin main
           git push origin HEAD:main

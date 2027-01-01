@@ -1,7 +1,7 @@
 import {describe,expect,it} from 'vitest';
 import {parseRoadElements} from '../data/osmRoadSource';
 import {parseTurnRestrictions,type OSMRestrictionRelation} from '../data/osmTurnRestrictions';
-import {explicitlyForbiddenTurn,forbiddenRoadTurn,mergeRoadTurnRestrictions} from './roadTurnRules';
+import {explicitlyForbiddenTurn,mergeRoadTurnRestrictions} from './roadTurnRules';
 import {advanceTaxi,route,routeDiscovered,routeToNearestTarget,tickTaxi,type RoadGraph,type Taxi,type Point} from './taxi';
 import {planConnectedFrontier} from './connectedFrontier';
 import {validateExplorerMission} from './explorerMissionValidation';
