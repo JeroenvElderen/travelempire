@@ -1,4 +1,4 @@
-import {type Taxi,type RoadGraph,type Point} from './taxi';
+import {vehicleRoadApproach,type DirectedRoadAnchor,type Taxi,type RoadGraph,type Point} from './taxi';
 import {resolvePurpleExplorerStart,prependPurpleStart} from './explorerStart';
 import {planSpecialistMission} from './explorerPlanCore';
 import {validateExplorerMission} from './explorerMissionValidation';
@@ -8,7 +8,7 @@ type Init={type:'init';revision:number};
 type Roads={type:'addRoads';revision:number;roads:RoadSegment[]};
 type Plan={type:'plan';revision:number;requestId:number;vehicle:Taxi;
  explored:string[];reservedRoads:string[];reservedDestinations:string[];
- hq:Point;poiRoadIds:string[];poiTargets:Point[];};
+ approach?:DirectedRoadAnchor;hq:Point;poiRoadIds:string[];poiTargets:Point[];};
 type Message=Init|Roads|Plan;
 
 let revision=0;
@@ -71,7 +71,7 @@ self.onmessage=async(event:MessageEvent<Message>)=>{
  const started=performance.now();
  const explored=new Set(msg.explored);
  const origin=resolvePurpleExplorerStart(graph,msg.vehicle.position,explored,roadEndpoints,20,
-  nearbyRoads(msg.vehicle.position));
+  nearbyRoads(msg.vehicle.position),msg.approach??vehicleRoadApproach(graph,msg.vehicle));
  // The nearest graph node can belong to a red road, even if the vehicle is
  // parked on a purple segment. Select a legal endpoint of that segment.
  if(!origin){
@@ -84,7 +84,7 @@ self.onmessage=async(event:MessageEvent<Message>)=>{
   const role=msg.vehicle.explorerRole;
   // Shared with iPhone: all legal drivable roads in one search.
   const decision=planSpecialistMission(graph,currentNode,explored,role,
-   tier=>roleAllowed(tier),reserved,reservedDest,{fallbackAllowed:true});
+   tier=>roleAllowed(tier),reserved,reservedDest,{fallbackAllowed:true,incomingNode:origin.incomingNode});
   const candidate=decision.route;
   const route=candidate?prependPurpleStart(candidate,origin):null;
   const eligible=roleAllowed(decision.tier);

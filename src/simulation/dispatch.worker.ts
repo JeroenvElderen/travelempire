@@ -1,3 +1,4 @@
+import {forbiddenUTurn} from './roadTurnRules';
 import {specialistFallbackRoles} from './explorerRoles';
 import {energyPercent,energyRangeKm} from './energy';
 import {createLongPassengerRequest,passengerTripTypeForAttempt,sufficientPassengerRange} from './passengerJourneys';
@@ -34,7 +35,7 @@ import {GREEK_AIRPORT_DEMAND_PLACES,GREEK_DISTRICT_DEMAND_PLACES,
  type PassengerDemandPlace} from './passengerPlaces';
 import {PassengerStopSpatialIndex,regionalPassengerDemand,type PassengerDepotRegion} from './passengerDepotDemand';
 import {HARBOUR_ACCESS_RADIUS_METERS,HARBOUR_ACCESS_EXTRA_METERS} from '../maritime/harbourUnlocks';
-import {createPassengerRequest,passengerPairKey,passengerRouteMetres,assignPassenger,dispatchScout,route,routeDiscovered,routeFromDirectedRoad,routeToNearestTarget,nearest,nearbyRoadNodes,meters,trafficTravelSeconds,type RoadGraph,type Taxi,type PassengerRequest,type Point} from './taxi';
+import {createPassengerRequest,passengerPairKey,passengerRouteMetres,assignPassenger,dispatchScout,route,routeDiscovered,routeFromDirectedRoad,routeToNearestTarget,vehicleRoadApproach,nearest,nearbyRoadNodes,meters,trafficTravelSeconds,type RoadGraph,type Taxi,type PassengerRequest,type Point,type DirectedRoadAnchor} from './taxi';
 let graph:RoadGraph|null=null;
 // Two independent exploration planners run outside passenger dispatch.
 // Their results are committed by this coordinator only after validating the
@@ -157,13 +158,14 @@ function rememberDiscoveredRole(kind:string|undefined){
  }
 }
 const REGION_DEGREES=0.02;
-function purpleStartNear(position:Point,explored:Set<string>){
+function purpleStartNear(position:Point,explored:Set<string>,vehicle?:Taxi,routeEnd=false){
  const lat=Math.floor(position[1]/REGION_DEGREES);
  const lon=Math.floor(position[0]/REGION_DEGREES);
  const nearby=new Set<string>();
  for(let y=lat-1;y<=lat+1;y++)for(let x=lon-1;x<=lon+1;x++)
   for(const id of regionalRoads.get(regionKey(y,x))??[])nearby.add(id);
- return resolvePurpleExplorerStart(graph!,position,explored,roadEndpoints,20,nearby);
+ return resolvePurpleExplorerStart(graph!,position,explored,roadEndpoints,20,nearby,
+  vehicle?vehicleRoadApproach(graph!,vehicle,position,routeEnd):undefined);
 }
 const regionalRoads=new Map<string,Set<string>>();
 const explorerSearchTier=new Map<string,number>();
@@ -345,7 +347,7 @@ function resumeMajorSearch(search:MajorSearch,g:RoadGraph,explored:Set<string>,r
    // Travel between discovery targets exclusively on discovered roads.
    if(!explored.has(edge.id))continue;
    // Do not reverse direction at a junction unless it is a dead-end.
-   if(state.incoming===edge.to&&(g.edges.get(state.node)??[]).some(e=>e.to!==state.incoming))continue;
+   if(forbiddenUTurn(g,state.incoming,state.node,edge.to,undefined,false))continue;
    const cost=state.cost+edge.meters;
    const nextKey=edge.to+'|'+state.node;
    if(cost>=(search.best.get(nextKey)??Infinity))continue;
@@ -392,7 +394,7 @@ function targetMajorRoadMission(taxi:Taxi,g:RoadGraph,candidates:Set<string>,exp
   ];
   const targets=new Map<string,number[]>();
   entries.forEach((entry,i)=>{const list=targets.get(entry.from)??[];list.push(i);targets.set(entry.from,list);});
-  const incoming=taxi.lastRoadTo===start?taxi.lastRoadFrom??'':'';
+  const incoming=vehicleRoadApproach(g,taxi)?.fromNode??'';
   const state:MajorState={node:start,incoming,cost:0,parent:-1,edgeId:''};
   search={start,role:taxi.explorerRole??'',born:performance.now(),entries,targets,
    states:[state],best:new Map([[start+'|'+incoming,0]]),heap:[0],visits:0,roadCount:seenRoadIds.size,complete:false};
@@ -626,9 +628,9 @@ const strandedRecoveryRetryAt=new Map<string,number>();
 let poiRoadCursor=0;
 // A failed scout permits the next road class to bootstrap without motorway access.
 
-type OperationalRouteRequest={type:'operationalRoute';revision:number;requestId:number;vehicleId:string;purpose:'shift'|'service';from:Point;targets:Point[];allowTaxiOnly?:boolean};
-type FuelPlanRequest={type:'fuelPlan';revision:number;requestId:number;vehicleId:string;from:Point;targets:{point:Point;depot:boolean}[];allowTaxiOnly?:boolean};
-type RouteRequest={type:'routeRequest';revision:number;requestId:number;from:Point;to:Point;discoveredOnly?:boolean;allowTaxiOnly?:boolean;activeRoad?:{edgeId:string;start:Point;end:Point}};
+type OperationalRouteRequest={type:'operationalRoute';revision:number;requestId:number;vehicleId:string;purpose:'shift'|'service';from:Point;targets:Point[];allowTaxiOnly?:boolean;approach?:DirectedRoadAnchor};
+type FuelPlanRequest={type:'fuelPlan';revision:number;requestId:number;vehicleId:string;from:Point;targets:{point:Point;depot:boolean}[];allowTaxiOnly?:boolean;approach?:DirectedRoadAnchor};
+type RouteRequest={type:'routeRequest';revision:number;requestId:number;from:Point;to:Point;discoveredOnly?:boolean;allowTaxiOnly?:boolean;approach?:DirectedRoadAnchor;activeRoad?:{edgeId:string;start:Point;end:Point}};
 type TrafficRerouteRequest={type:'trafficReroute';revision:number;requestId:number;vehicleId:string;
  snapshot:Omit<MovingTrafficSnapshot,'fromNode'|'toNode'>;trafficIncidents:TrafficIncident[]};
 type Dispatch={type:'dispatch';revision:number;now:number;gameNow?:number;taxis:Taxi[];queue:PassengerRequest[];discovered:string[];hq:Point;allowMission:boolean;allowTaxiShift:boolean;allowScout:boolean;stations?:Point[];poiTargets?:Point[];poiMissions?:{vehicleId:string;portId:string;point:Point}[];harbourTargets?:Point[];parkingTargets?:Point[];availableTaxiIds?:string[];depots?:Array<{id:string;position:Point}>;taxiDispatchMode?:TaxiDispatchMode;driverTripPreferences?:Record<string,DriverTripPreference>;driverDutyRemainingSeconds?:Record<string,number>;taxiQuoteEconomies?:Record<string,TaxiQuoteEconomy>;trafficIncidents?:TrafficIncident[];demandPlaces?:PassengerDemandPlace[]};
@@ -685,7 +687,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
   }
   if(msg.type==='operationalRoute'){
    const started=performance.now();
-   const from=nearest(graph,msg.from);
+   const from=msg.approach?.toNode??nearest(graph,msg.from);
    // Find the actual nearest reachable stop on the directed road network.
    // Return the exact chosen POI: the caller must never guess which hotel
    // corresponds to the final road node.
@@ -699,12 +701,13 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
      ?offsetMeters:Infinity
    }));
    const planned=from?routeToNearestTarget(graph,from,
-    valid.filter(t=>Number.isFinite(t.offsetMeters)), '',50000,undefined,msg.allowTaxiOnly===true):null;
+    valid.filter(t=>Number.isFinite(t.offsetMeters)), msg.approach?.fromNode??'',50000,undefined,msg.allowTaxiOnly===true):null;
    // The search's targetIndex indexes the filtered list. Map it back to
    // the original request before returning the selected POI.
    const validIndices=valid.flatMap((t,i)=>Number.isFinite(t.offsetMeters)?[i]:[]);
    const targetIndex=planned?validIndices[planned.targetIndex]:-1;
    const target=targetIndex>=0?msg.targets[targetIndex]:null;
+   if(planned&&msg.approach&&meters(msg.from,planned.path[0])>0.5){planned.path.unshift(msg.from);planned.edgeIds.unshift(msg.approach.edgeId);}
    self.postMessage({type:'operationalRouteResult',revision:activeRevision,
     requestId:msg.requestId,vehicleId:msg.vehicleId,purpose:msg.purpose,
     targetIndex,target,path:planned?.path??null,edgeIds:planned?.edgeIds??null,
@@ -713,13 +716,16 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
   }
   if(msg.type==='fuelPlan'){
    const started=performance.now();
-   const from=nearest(graph,msg.from);
+   const from=msg.approach?.toNode??nearest(graph,msg.from);
    const nearestMs=performance.now()-started;
    const targets=msg.targets.map(target=>{
     const node=nearest(graph!,target.point);
     return{node,offsetMeters:node&&graph!.nodes.has(node)?meters(graph!.nodes.get(node)!,target.point):Infinity};
    });
-   const result=from?routeToNearestTarget(graph,from,targets,'',150000,undefined,msg.allowTaxiOnly===true):null;
+   const result=from?routeToNearestTarget(graph,from,targets,msg.approach?.fromNode??'',150000,undefined,msg.allowTaxiOnly===true):null;
+   if(result&&msg.approach&&meters(msg.from,result.path[0])>0.5){
+    result.totalMeters+=meters(msg.from,result.path[0]);result.path.unshift(msg.from);result.edgeIds.unshift(msg.approach.edgeId);
+   }
    const best=result?{
     ...msg.targets[result.targetIndex],
     roadKm:result.totalMeters/1000,
@@ -781,7 +787,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
       reason='no-directed-path';
       for(const candidate of candidates){
        const anchored=routeFromDirectedRoad(graph,roadAnchor,candidate,
-        msg.discoveredOnly?indexedExplored:undefined);
+        msg.discoveredOnly?indexedExplored:undefined,msg.allowTaxiOnly===true);
        if(anchored.reason==='ok'&&anchored.path&&anchored.edgeIds){
         const length=anchored.path.slice(1).reduce((sum,p,i)=>sum+meters(p,anchored.path![i]),0);
         if(length<bestLength){
@@ -800,6 +806,16 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
       originNode=forward?a:b;
      }
     }
+   }else if(msg.approach&&to){
+    const anchor=msg.approach;
+    if(meters(msg.from,graph.nodes.get(anchor.toNode)??msg.from)<=.5){
+     const conventional=msg.discoveredOnly?routeDiscovered(graph,anchor.toNode,to,indexedExplored,anchor.fromNode,msg.allowTaxiOnly===true):route(graph,anchor.toNode,to,anchor.fromNode,msg.allowTaxiOnly===true);
+     if(conventional){planned=conventional;reason='ok';}
+    }else{
+     const anchored=routeFromDirectedRoad(graph,anchor,to,msg.discoveredOnly?indexedExplored:undefined,msg.allowTaxiOnly===true);
+     if(anchored.path&&anchored.edgeIds){planned={path:anchored.path,edgeIds:anchored.edgeIds};reason='ok';}else reason=anchored.reason;
+    }
+    originNode=anchor.toNode;
    }else if(from&&to){
     // Legacy route callers are supported; the taxi recovery caller always
     // supplies an exact active segment to avoid accidental level changes.
@@ -924,7 +940,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
     if(sample.stalledMs===0)explorerRecoveryReason.delete(vehicle.id);
     continue;
    }
-   const start=purpleStartNear(vehicle.position,explored);
+   const start=purpleStartNear(vehicle.position,explored,vehicle);
    const node=start?activeGraph.nodes.get(start.node):undefined;
    if(!node||meters(node,vehicle.position)>3){
     // Never restart midway through a one-way or undiscovered segment.
@@ -1241,7 +1257,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
        if(now-(coverageFailedAt.get(cacheKey)??-Infinity)<3*60000)continue;
        routeAttempts++;
        const candidate=routeDiscovered(activeGraph,start,region.node,
-        validDiscovered,'',false,COVERAGE_MAX_ROUTE_VISITS);
+        validDiscovered,vehicleRoadApproach(activeGraph,longDriver)?.fromNode??'',false,COVERAGE_MAX_ROUTE_VISITS);
        if(!candidate||candidate.edgeIds.length===0){
         coverageRoadFailures++;coverageFailedAt.set(cacheKey,now);continue;
        }
@@ -1310,7 +1326,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
       // A map coordinate alone is not connectivity evidence. Reuse the
       // existing directed road-only routing and never board a ferry.
       const route=routeDiscovered(activeGraph,from,target.node,
-       validDiscovered,'',false,12000);
+       validDiscovered,vehicleRoadApproach(activeGraph,vehicle)?.fromNode??'',false,12000);
       if(!route||route.edgeIds.length===0){
        taxiRepositionRouteFailures++;continue;
       }
@@ -1364,14 +1380,14 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
      energyPercent(vehicle)<=15)continue;
     const last=parkedProofChecks.get(vehicle.id)??0;
     if(now-last<60000)continue;
-    const origin=purpleStartNear(vehicle.position,explored);
+    const origin=purpleStartNear(vehicle.position,explored,vehicle);
     if(!origin)continue;
     if(explorerFerryEligible(vehicle,explorerExhaustionProof.get(vehicle.id),
      now,energyPercent(vehicle),origin.node,seenRoadIds.size,explored.size))continue;
     parkedProofChecks.set(vehicle.id,now);probes++;parkedExhaustionChecks++;
     const result=planSpecialistMission(activeGraph,origin.node,explored,
      vehicle.explorerRole,tier=>discoveryRoads({...vehicle,explorerRole:tier}),
-     reservations.edges,reservations.targets,{fallbackAllowed:true,maxVisits:14000});
+     reservations.edges,reservations.targets,{fallbackAllowed:true,maxVisits:14000,incomingNode:origin.incomingNode});
     if(result.state!=='exhausted'){
      explorerRecoveryReason.set(vehicle.id,
       'parked-frontier-'+result.state+':'+result.reason);
@@ -1487,7 +1503,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
     // remain IDLE forever at the downstream end of a one-way segment.
     // Recovery is transport only and must not require the specialist role
     // to be unlocked at this location.
-    const purpleOrigin=purpleStartNear(taxi.position,explored);
+    const purpleOrigin=purpleStartNear(taxi.position,explored,taxi);
     const component=explorerComponents.get(taxi.id);
     // A local exit is not enough: the explorer may be circling an isolated
     // discovered component with no directed route to the HQ network.
@@ -1615,7 +1631,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
     const ownEdges=new Set(taxi.discoveryEdgeIds??[]);
     const otherReservations=explorerPendingReservations(taxi.id,
      new Set([...reservedEdges].filter(id=>!ownEdges.has(id))));
-    const start=purpleStartNear(destination,projected);
+    const start=purpleStartNear(destination,projected,taxi,true);
     if(!start){
      explorerPlanSkipReason.set(taxi.id,'successor-no-purple-start');
      continue;
@@ -1627,7 +1643,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
     const decision=planSpecialistMission(activeGraph,start.node,projected,
      taxi.explorerRole,tier=>discoveryRoads({...taxi,explorerRole:tier}),
      otherReservations,successorTargets,
-     {fallbackAllowed,maxVisits:18000});
+     {fallbackAllowed,maxVisits:18000,incomingNode:start.incomingNode});
     const route=decision.route?prependPurpleStart(decision.route,start):null;
     const check=route&&decision.route?validateExplorerMission(activeGraph,{
      path:route.path,edgeIds:route.edgeIds,
@@ -1723,7 +1739,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
       performance.now()-(singleWorkerScanAt.get(idleVehicle.id)??-100000)>=7000){
      singleWorkerScansThisDispatch++;
      singleWorkerScanAt.set(idleVehicle.id,performance.now());
-     const origin=purpleStartNear(idleVehicle.position,explored);
+     const origin=purpleStartNear(idleVehicle.position,explored,idleVehicle);
      if(origin){
       explorerStartIssues.delete(idleVehicle.id);
       const allowed=discoveryRoads(idleVehicle);
@@ -1744,7 +1760,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
       const decision=planSpecialistMission(activeGraph,origin.node,explored,role,
        tier=>discoveryRoads({...idleVehicle,explorerRole:tier}),
        explorerPendingReservations(idleVehicle.id,reservedEdges),
-       reservedTargets,{fallbackAllowed});
+       reservedTargets,{fallbackAllowed,incomingNode:origin.incomingNode});
       const planned={route:decision.route,diagnostic:decision.diagnostic};
       const route=decision.route;
       const completed=route?prependPurpleStart(route,origin):null;
@@ -1837,7 +1853,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
        // Do not leave a specialist parked at an exhausted one-way spur:
        // return to headquarters *only* if already discovered roads provide
        // a legally directed route. This never discovers unrelated classes.
-       const homeRoute=routeDiscovered(activeGraph,origin.node,hqNode,explored,'',false);
+       const homeRoute=routeDiscovered(activeGraph,origin.node,hqNode,explored,origin.incomingNode??'',false);
        if(homeRoute&&homeRoute.edgeIds.length>0){
         const returnRoute=prependPurpleStart(homeRoute,origin);
         if(returnRoute.edgeIds.length===returnRoute.path.length-1){
@@ -1930,7 +1946,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
     planningCalls++;
     const scoutRouteStarted=performance.now();
     const majorRoad=idleVehicle.explorerRole==='motorway'||idleVehicle.explorerRole==='trunk';
-    const purpleOrigin=purpleStartNear(idleVehicle.position,explored);
+    const purpleOrigin=purpleStartNear(idleVehicle.position,explored,idleVehicle);
     if(!purpleOrigin){explorerPlanSkipReason.set(idleVehicle.id,'no-purple-segment-near-vehicle');continue;}
     const anchoredTaxi={...idleVehicle,position:graph.nodes.get(purpleOrigin.node)!};
     // Tentative major-road routes must not claim global reservations until admitted.
@@ -2107,7 +2123,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
     if(!origin||!route.path.length||meters(origin,route.path[0])>20||
        route.edgeIds.length!==route.path.length-1){reject('route-start-or-shape');continue;}
     const projected=append?new Set([...explored,...current.discoveryEdgeIds??[]]):explored;
-    const startNode=purpleStartNear(origin,projected);
+    const startNode=purpleStartNear(origin,projected,current,append);
     if(!startNode){reject('no-purple-segment-at-departure');continue;}
     const tier=proposal.discoveryTier??current.explorerRole;
     const permitted=specialistFallbackRoles(current.explorerRole);
@@ -2173,7 +2189,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
     if(idleSlotsUsed>=idleSlotQuota)break;
     const vehicle=explorers.shift();
     if(!vehicle)break;
-    const start=purpleStartNear(vehicle.position,explored);
+    const start=purpleStartNear(vehicle.position,explored,vehicle);
     if(!start){
      explorerPlanSkipReason.set(vehicle.id,'no-purple-start');continue;
     }
@@ -2189,7 +2205,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
     idleMissionPlans++;planningCalls++;
     try{
      slot.worker.postMessage({type:'plan',revision:activeRevision,requestId,
-      vehicle,explored:[...explored],reservedRoads:[...reservedEdges],
+      vehicle,approach:vehicleRoadApproach(activeGraph,vehicle),explored:[...explored],reservedRoads:[...reservedEdges],
       reservedDestinations:[...reservedTargets],hq,
       poiRoadIds:[...poiRoadsIndex],poiTargets});
     }catch(error){
@@ -2217,7 +2233,8 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
      if(!destination)continue;
      const projected=new Set([...explored,...vehicle.discoveryEdgeIds??[]]);
      const endNode=nearest(graph,destination);
-     if(!purpleStartNear(destination,projected)||!endNode)continue;
+     const successorStart=purpleStartNear(destination,projected,vehicle,true);
+     if(!successorStart||!endNode)continue;
      const requestId=++nextPlanningRequest;
      slot.busy=true;slot.requestId=requestId;
      planningRequests.set(requestId,{id:vehicle.id,at:performance.now(),
@@ -2230,6 +2247,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
      planningCalls++;
      try{
       slot.worker.postMessage({type:'plan',revision:activeRevision,requestId,
+       approach:vehicleRoadApproach(activeGraph,vehicle,destination,true),
        vehicle:{...vehicle,status:'IDLE',position:destination,path:[],edgeIds:[],
         discoveryEdgeIds:[],leg:0,distanceIntoLeg:0},
        explored:[...projected],
@@ -2256,7 +2274,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
  }))},planningQueue:{phase:planningPhase,searches:planningCalls,queued:orderedExplorerIndices.length,majorSearchesActive:majorSearches.size,cursor:nextExplorerIndex,regions:regionalRoads.size,regionalLookups,regionalCandidatesExamined,negativeScoutCacheHits,negativeScoutEmptySkips,negativeScoutCacheSize:negativeScoutCache.size,regionalMissionQueueSize:regionalMissionQueues.size,regionalMissionQueueHits,regionalMissionQueueBuilds,successorNegativeCacheHits,successorNegativeCacheSize:successorNegativeCache.size,poiCooldownSkips,failedRouteCacheHits,failedRouteSearches,failedRouteCacheSize:failedRouteCache.size,regionalMissionQueueLimit:MAX_REGIONAL_MISSION_QUEUES,reachabilityCacheHits,reachabilityCacheMisses,reachabilityCacheSize:reachabilityCache.size,candidateSelectionMs:Math.round(candidateSelectionMs*10)/10,scoutRoutingMs:Math.round(scoutRoutingMs*10)/10,reachabilityChecks,reachabilitySkips,reachabilityRejected,reachabilityMs:Math.round(reachabilityMs*10)/10,prioritizedCandidates},scoutTimings:scoutTimings.filter(t=>t.ms>=10).sort((a,b)=>b.ms-a.ms).slice(0,8),extensionSkipped,idleSkipped,explorationMissions:{recoveryEvents:explorerRecoveryEvents,active:explorerMissions.size,stalledExplorerReplans,loadedMissionPreservations,invalidMissionRecoveries,parkedExhaustionChecks,pausedExplorerRecoveries,depotReturns,depotRouteFailures,autoParkReactivations,deferredDepotReturns,obsoleteReturnRecoveries,autoParked:autoParkedExplorers.size,paused:taxis.filter(t=>t.kind==='explorer'&&t.status==='PAUSED').length,idlePlans:idleMissionPlans,vehicles:taxis.filter(t=>t.kind==='explorer').map(t=>({id:t.id,role:t.explorerRole??'balanced',status:t.status,pauseReason:t.status==='PAUSED'?(t.deliveryUntil&&t.deliveryUntil>now?'active-rest':t.refillRequested?'refuel':t.serviceDestination?'service':t.refillDestination?'fuel-route':t.recoveryPending?'recovery':energyPercent(t)<=10?'low-energy':explorerWaitingForRoads(t)?'parked-awaiting-roads':t.shiftParked?'scheduled-or-location-rest':t.restStopId?'stale-rest-stop':'unknown'):null,planningAttempts:explorerPlanningAttempts.get(t.id)??0,planningSkipReason:explorerPlanSkipReason.get(t.id)??null,recoveryReason:explorerRecoveryReason.get(t.id)??null,savedRouteHealth:routeHealth.get(t.id)?.state??null,exhaustionProven:explorerExhaustionProof.has(t.id),singleWorkerPlanner:singleWorkerScanResult.get(t.id)??null,
  connectedComponent:explorerComponents.get(t.id)??null,
  startConnectivity:explorerStartIssues.get(t.id)??null,majorRoadSearch:majorRoadSearchDiagnostics.get(t.id)??null,incrementalSearch:majorSearches.has(t.id)?{visits:majorSearches.get(t.id)!.visits,frontier:majorSearches.get(t.id)!.heap.length,targets:majorSearches.get(t.id)!.entries.length,complete:majorSearches.get(t.id)!.complete}:null,idleReason:t.status==='IDLE'?(t.deliveryUntil?'rest':t.refillRequested?'refuel':energyPercent(t)<=10?'low-energy':(idleRetryAt.get(t.id)??0)>now?'retry-cooldown':(explorerSearchTier.get(t.id)??0)>0?'searching-wider':'awaiting-planning'):null,returnReason:t.status==='RETURNING'?(t.serviceDestination?'service':t.refillDestination?'refuel':t.pauseAtHome?'legacy-no-mission':t.shiftParked?'shift-or-parking':'unspecified'):null,missionId:explorerMissions.get(t.id)?.id??null,remainingEdges:Math.max(0,t.edgeIds.length-t.leg),idleMs:t.status==='IDLE'?Math.max(0,now-(idleSince.get(t.id)??now)):0,ferryReady:explorerFerryEligible(t,explorerExhaustionProof.get(t.id),now,
- energyPercent(t),purpleStartNear(t.position,explored)?.node??null,
+ energyPercent(t),purpleStartNear(t.position,explored,t)?.node??null,
  seenRoadIds.size,explored.size)&&!majorSearches.has(t.id),retryInMs:Math.max(0,(idleRetryAt.get(t.id)??0)-now),lastPlannedAt:missionPlannedAt.get(t.id)??null})),created:missionCounter,completed:completedExplorerMissions,interrupted:interruptedExplorerMissions,successorsPlanned:successorPlansThisDispatch,lastPlannedAt:Math.max(0,...missionPlannedAt.values())},passengerDispatch:{coverageAttempts,coverageStarts,coverageRoadFailures,
  coverageWaitingJobs,driverPreferenceAssignments,repositioning:taxis.filter(t=>t.status==='REPOSITIONING').length,repositionAttempts:taxiRepositionAttempts,repositionStarts:taxiRepositionSuccesses,repositionRouteFailures:taxiRepositionRouteFailures,mode:taxiMode,unprofitableSkips:taxiUnprofitableSkips,profitableAssignments:taxiProfitableAssignments,estimatedContribution:Math.round(taxiEstimatedContribution*100)/100,allowMission:msg.allowMission,allowTaxiShift:msg.allowTaxiShift,queueLength:queue.length,queueLimit:demand.queueLimit,eligibleStops:eligibleStops.size,depots:regionStates.map(region=>({id:region.id,available:region.available,waiting:region.waiting,limit:region.maxWaiting,localStops:passengerLocalStops.get(region.id)??null})),created:passengerRequestsCreated,requestGenerationFailures:passengerRequestsRejected,assignments:passengerAssignments,routeFailures:passengerRouteFailures,completed:passengerTripsCompleted,regionalCreated:regionalTripsCreated,intercityCreated:intercityTripsCreated,longTripRouteChecks,activeRegional:taxis.filter(t=>t.jobTripType==='regional'&&(t.status==='TO_PICKUP'||t.status==='TO_DROPOFF')).length,activeIntercity:taxis.filter(t=>t.jobTripType==='intercity'&&(t.status==='TO_PICKUP'||t.status==='TO_DROPOFF')).length,vehicles:taxis.filter(t=>!t.kind||t.kind==='taxi').map(t=>({id:t.id,status:t.status,idleMs:t.status==='IDLE'?Math.max(0,now-(idleSince.get(t.id)??now)):0,shiftEligible:msg.allowTaxiShift&&(!msg.availableTaxiIds||msg.availableTaxiIds.includes(t.id)),energyPercent:Math.round(energyPercent(t))}))},passengerIndex:{roads:passengerIndexedRoads.size,stops:passengerEligibleStops.size,rebuilds:passengerIndexRebuilds,added:passengerIndexAdded},discoveryIndex:{updates:discoveryIndexUpdates,rebuilds:discoveryIndexRebuilds,lastMs:Math.round(discoveryIndexLastMs*10)/10,revealedNodes:revealedNodesIndex.size,connectedNodes:connectedFrontierIndex.size,completionRoads:completionRoadsIndex.size,poiRoads:poiRoadsIndex.size}}});
  }catch(error){self.postMessage({type:'error',revision:activeRevision,error:String(error)});}

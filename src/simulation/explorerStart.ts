@@ -1,4 +1,4 @@
-import {meters,nearest,type RoadGraph,type Point} from './taxi';
+import {meters,nearest,type RoadGraph,type Point,type DirectedRoadAnchor} from './taxi';
 
 /**
  * Resolve an explorer's true starting road, rather than assuming that the
@@ -12,6 +12,8 @@ export type PurpleStart={
  node:string;
  roadId:string;
  distanceFromRoadMeters:number;
+ /** Actual node on the preceding segment, retained across mission changes. */
+ incomingNode?:string;
  connector?:{from:Point;to:Point;edgeId:string};
 };
 
@@ -20,8 +22,27 @@ export function resolvePurpleExplorerStart(
  endpoints?:Map<string,[string,string]>,
  maxOffsetMeters=20,
  nearbyIds?:Iterable<string>,
+ approach?:DirectedRoadAnchor,
 ):PurpleStart|null{
  if(!discovered.size)return null;
+ if(approach){
+  const from=graph.nodes.get(approach.fromNode),to=graph.nodes.get(approach.toNode);
+  const directed=(graph.edges.get(approach.fromNode)??[]).find(e=>
+   e.id===approach.edgeId&&e.to===approach.toNode&&e.meters>0&&!e.taxiOnly);
+  if(!from||!to||!directed)return null;
+  const atDestination=meters(position,to)<=2;
+  const outgoing=(graph.edges.get(approach.toNode)??[]).find(e=>e.meters>0&&!e.taxiOnly&&discovered.has(e.id));
+  if(atDestination&&(discovered.has(approach.edgeId)||outgoing))
+   return {node:approach.toNode,roadId:discovered.has(approach.edgeId)?approach.edgeId:outgoing!.id,
+    distanceFromRoadMeters:meters(position,to),incomingNode:approach.fromNode};
+  // A vehicle between intersections must continue along the segment it
+  // actually entered, not snap to the closer (possibly upstream) endpoint.
+  const length=meters(from,to),offset=meters(from,position)+meters(position,to)-length;
+  if(discovered.has(approach.edgeId)&&offset<=4&&meters(position,to)<length+2)
+   return {node:approach.toNode,roadId:approach.edgeId,distanceFromRoadMeters:Math.max(0,offset),
+    incomingNode:approach.fromNode,connector:{from:position,to,edgeId:approach.edgeId}};
+  return null;
+ }
  const closestNode=nearest(graph,position);
  // Prefer the actual junction beneath the vehicle when it has a legal
  // outgoing discovered edge. A segment-projection-only snap can otherwise
@@ -32,7 +53,7 @@ export function resolvePurpleExplorerStart(
   const actual=graph.nodes.get(closestNode);
   if(actual&&meters(actual,position)<=2){
    const departing=(graph.edges.get(closestNode)??[]).find(e=>
-    discovered.has(e.id)&&e.meters>0&&graph.nodes.has(e.to));
+    discovered.has(e.id)&&e.meters>0&&!e.taxiOnly&&graph.nodes.has(e.to));
    if(departing)return {node:closestNode,roadId:departing.id,
     distanceFromRoadMeters:meters(actual,position)};
   }
@@ -51,7 +72,7 @@ export function resolvePurpleExplorerStart(
  const inspect=(from:string,to:string,id:string)=>{
   const a=graph.nodes.get(from),b=graph.nodes.get(to);
   if(!a||!b)return;
-  const legal=(graph.edges.get(from)??[]).some(e=>e.id===id&&e.to===to&&e.meters>0);
+  const legal=(graph.edges.get(from)??[]).some(e=>e.id===id&&e.to===to&&e.meters>0&&!e.taxiOnly);
   if(!legal)return;
   const offset=projected(a,b);
   if(offset>maxOffsetMeters)return;
@@ -63,13 +84,13 @@ export function resolvePurpleExplorerStart(
   // sometimes jumping the entire edge and leaving visitedPurpleNodes=1.
   const nearSource=meters(position,a)<=5;
   const depart=nearSource?from:to;
-  const connector=!nearSource&&travel>12?{from:position,to:b,edgeId:id}:undefined;
+  const connector=!nearSource&&travel>2?{from:position,to:b,edgeId:id}:undefined;
   // Prefer a vertex with an actual outgoing discovered road, but never
   // manufacture a reverse turn on a one-way segment.
   const hasPurpleExit=(graph.edges.get(depart)??[]).some(e=>discovered.has(e.id)&&e.meters>0);
   const score=offset*1000+(nearSource?0:travel)+(hasPurpleExit?0:200);
   if(score>=bestScore)return;
-  best={node:depart,roadId:id,distanceFromRoadMeters:offset,connector};
+  best={node:depart,roadId:id,distanceFromRoadMeters:offset,connector,incomingNode:nearSource?undefined:from};
   bestScore=score;
  };
  if(endpoints){

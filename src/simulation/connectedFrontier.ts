@@ -1,3 +1,4 @@
+import {forbiddenUTurn,turnStateKey} from './roadTurnRules';
 import {meters,type Point,type RoadGraph,type Taxi} from './taxi';
 import {estimateExplorerFrontierGain,scoreExplorerFrontier} from './explorerAutopilot';
 import type {ExplorerRoutePlan,ExplorerRouteDiagnostic} from './explorerRoadPlanner';
@@ -13,7 +14,7 @@ import type {ExplorerRoutePlan,ExplorerRouteDiagnostic} from './explorerRoadPlan
 export function planConnectedFrontier(
  graph:RoadGraph,start:string,explored:ReadonlySet<string>,eligible:ReadonlySet<string>,
  reservedEdges:ReadonlySet<string>,reservedNodes:ReadonlySet<string>,
- role:Taxi['explorerRole'],maxVisits=90000,goal?:Point,
+ role:Taxi['explorerRole'],maxVisits=90000,goal?:Point,incomingNode='',
 ):{route:ExplorerRoutePlan|null;diagnostic:ExplorerRouteDiagnostic}{
  const diagnostic:ExplorerRouteDiagnostic={visitedPurpleNodes:0,reachableClassEdges:0,
   eligibleClassRoads:eligible.size,unsafeOneWaySkipped:0,reason:'no-connected-class-road'};
@@ -22,9 +23,10 @@ export function planConnectedFrontier(
  // frontier fallback smaller to protect Safari's worker memory.
  const nodeBudget=role==='poi'?Math.min(maxVisits,70000):maxVisits;
  // Heap of directed road distances; no Euclidean shortcuts.
- const dist=new Map<string,number>([[start,0]]);
- const parents=new Map<string,{from:string;id:string}>();
- type Entry={node:string;cost:number};
+ const initialKey=turnStateKey(start,incomingNode);
+ const dist=new Map<string,number>([[initialKey,0]]);
+ const parents=new Map<string,{state:string;from:string;id:string}>();
+ type Entry={node:string;incoming:string;cost:number;key:string};
  const heap:Entry[]=[];
  const push=(item:Entry)=>{let i=heap.length;heap.push(item);while(i>0){
   const p=(i-1)>>1;if(heap[p].cost<=item.cost)break;heap[i]=heap[p];i=p;
@@ -40,22 +42,22 @@ export function planConnectedFrontier(
   }heap[i]=last;}
   return first;
  };
- push({node:start,cost:0});
+ push({node:start,incoming:incomingNode,cost:0,key:initialKey});
  const canReturn=(from:string,to:string,id:string)=>{
   if((graph.edges.get(to)??[]).some(e=>e.id===id&&e.to===from&&e.meters>0&&!e.taxiOnly))return true;
-  if((graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0&&!e.taxiOnly))return true;
+  if((graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0&&!e.taxiOnly&&!forbiddenUTurn(graph,from,to,e.to,undefined,false)))return true;
   // One-way corridors may only be entered when a legal exit reaches a
   // discovered road. The escape path is handled by the specialist planner.
   return false;
  };
- let candidate:{from:string;to:string;id:string}|null=null;
+ let candidate:{from:string;to:string;id:string;state:string}|null=null;
  let bestScore=Infinity;
  let firstFrontierMeters:number|null=null;
  let candidatesScored=0;
  let firstFrontierVisit=0;
  while(heap.length&&diagnostic.visitedPurpleNodes<nodeBudget){
   const item=pop()!;
-  if(item.cost!==(dist.get(item.node)??Infinity))continue;
+  if(item.cost!==(dist.get(item.key)??Infinity))continue;
   // For harbour scouts, choose the frontier that best progresses toward
   // the saved port. This is a ranking heuristic only; all route edges still
   // come from the legally directed, connected road network.
@@ -71,6 +73,7 @@ export function planConnectedFrontier(
   for(const edge of links){
    if(edge.meters<=0||edge.taxiOnly||explored.has(edge.id)||!eligible.has(edge.id)||
      reservedEdges.has(edge.id)||reservedNodes.has(edge.to))continue;
+   if(forbiddenUTurn(graph,item.incoming,item.node,edge.to,undefined,false))continue;
    diagnostic.reachableClassEdges++;
    if(!canReturn(item.node,edge.to,edge.id)){
     diagnostic.unsafeOneWaySkipped++;continue;
@@ -81,7 +84,7 @@ export function planConnectedFrontier(
    const score=goal?item.cost+(point?1.25*meters(point,goal):0):
     scoreExplorerFrontier(item.cost,predicted);
    if(score<bestScore){
-    bestScore=score;candidate={from:item.node,to:edge.to,id:edge.id};
+    bestScore=score;candidate={from:item.node,to:edge.to,id:edge.id,state:item.key};
    }
    if(!goal){
     candidatesScored++;
@@ -92,11 +95,12 @@ export function planConnectedFrontier(
   }
   for(const edge of links){
    if(edge.meters<=0||edge.taxiOnly||!explored.has(edge.id))continue;
-   const next=item.cost+edge.meters;
-   if(next>=(dist.get(edge.to)??Infinity))continue;
-   dist.set(edge.to,next);
-   parents.set(edge.to,{from:item.node,id:edge.id});
-   push({node:edge.to,cost:next});
+   if(forbiddenUTurn(graph,item.incoming,item.node,edge.to,undefined,false))continue;
+   const next=item.cost+edge.meters,key=turnStateKey(edge.to,item.node);
+   if(next>=(dist.get(key)??Infinity))continue;
+   dist.set(key,next);
+   parents.set(key,{state:item.key,from:item.node,id:edge.id});
+   push({node:edge.to,incoming:item.node,cost:next,key});
   }
  }
  if(!candidate){
@@ -104,13 +108,13 @@ export function planConnectedFrontier(
    diagnostic.unsafeOneWaySkipped?'one-way-no-legal-exit':'no-connected-class-road';
   return {route:null,diagnostic};
  }
- const selected=candidate as {from:string;to:string;id:string};
+ const selected=candidate as {from:string;to:string;id:string;state:string};
  const keys=[selected.from],ids:string[]=[];
- let cursor=selected.from;
- while(cursor!==start){
+ let cursor=selected.state;
+ while(cursor!==initialKey){
   const parent=parents.get(cursor);
   if(!parent)return{route:null,diagnostic:{...diagnostic,reason:'broken-parent-route'}};
-  keys.push(parent.from);ids.push(parent.id);cursor=parent.from;
+  keys.push(parent.from);ids.push(parent.id);cursor=parent.state;
   if(keys.length>nodeBudget)return{route:null,diagnostic:{...diagnostic,reason:'route-too-long'}};
  }
  keys.reverse();ids.reverse();

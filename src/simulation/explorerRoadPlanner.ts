@@ -1,4 +1,5 @@
 import type {RoadGraph,Point,Taxi} from './taxi';
+import {forbiddenUTurn,turnStateKey} from './roadTurnRules';
 import {roundaboutBridges} from './roundaboutTransit';
 
 export type ExplorerRouteDiagnostic={
@@ -22,14 +23,17 @@ export function planReachableExplorerRoad(
  role:Taxi['explorerRole'],
  searchRange:'local'|'extended'='local',
  allowRoundabout=false,
+ incomingNode='',
 ):{route:ExplorerRoutePlan|null;diagnostic:ExplorerRouteDiagnostic}{
  const diag:ExplorerRouteDiagnostic={visitedPurpleNodes:0,reachableClassEdges:0,
   eligibleClassRoads:eligible.size,unsafeOneWaySkipped:0,reason:'no-connected-class-road'};
  if(!graph.nodes.has(start))return {route:null,diagnostic:{...diag,reason:'no-start-node'}};
- const distances=new Map<string,number>([[start,0]]);
- const parent=new Map<string,{from:string;nodes:string[];ids:string[]}>();
- const heap:Array<{node:string;distance:number}>=[{node:start,distance:0}];
- const push=(item:{node:string;distance:number})=>{
+ const initialKey=turnStateKey(start,incomingNode);
+ const distances=new Map<string,number>([[initialKey,0]]);
+ const parent=new Map<string,{state:string;nodes:string[];ids:string[]}>();
+ type State={node:string;incoming:string;key:string;distance:number};
+ const heap:State[]=[{node:start,incoming:incomingNode,key:initialKey,distance:0}];
+ const push=(item:State)=>{
   let i=heap.length;heap.push(item);
   while(i>0){const p=(i-1)>>1;if(heap[p].distance<=item.distance)break;heap[i]=heap[p];i=p;}
   heap[i]=item;
@@ -58,30 +62,29 @@ export function planReachableExplorerRoad(
   const reverse=(graph.edges.get(to)??[]).some(e=>e.to===from&&e.id===id&&e.meters>0&&!e.taxiOnly);
   if(reverse&&!requirePurple){escapes.set(cacheKey,[]);return [];}
   // Already at a purple road junction, hence an existing connected exit.
-  if(!requirePurple&&(graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0&&!e.taxiOnly)){
+  if(!requirePurple&&(graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0&&!e.taxiOnly&&!forbiddenUTurn(graph,from,to,e.to,undefined,false))){
    escapes.set(cacheKey,[]);return [];
   }
-  const visited=new Set([to]),parents=new Map<string,EscapeStep>();
-  const queue=[to];let finish:string|undefined,visitedCount=0;
-  // Bounded directed BFS: checks actual available exits, not visual map
-  // intersections. On incomplete tiles, defer and retry when roads load.
+  const initial=turnStateKey(to,from);
+  const visited=new Set([initial]),parents=new Map<string,{state:string;step:EscapeStep}>();
+  const queue=[{node:to,incoming:from,key:initial}];let finish:string|undefined,visitedCount=0;
+  // Search with the incoming direction, otherwise a short but illegal
+  // U-turn can hide a longer legal exit through another approach.
   for(let i=0;i<queue.length&&i<7000;i++){
    visitedCount++;
-   const node=queue[i];
+   const item=queue[i],node=item.node;
    for(const edge of graph.edges.get(node)??[]){
-    if(edge.meters<=0||edge.taxiOnly)continue;
+    if(edge.meters<=0||edge.taxiOnly||
+     forbiddenUTurn(graph,item.incoming,node,edge.to,undefined,false))continue;
     const purple=explored.has(edge.id);
-    // Discovery class restrictions do not apply to a *legal escape*.
-    // Do not traverse another explorer's reserved discovery target.
     if(!purple&&(reservedRoads.has(edge.id)||reservedTargets.has(edge.to)))continue;
-    if(visited.has(edge.to))continue;
-    visited.add(edge.to);
-    parents.set(edge.to,{from:node,to:edge.to,id:edge.id});
-    // A known purple road is the physical re-entry, not merely a road
-    // available from the next junction. Include that final purple segment
-    // in the committed route so the scout actually drives back to purple.
-    if(purple){finish=edge.to;break;}
-    queue.push(edge.to);
+    const key=turnStateKey(edge.to,node);
+    if(visited.has(key))continue;
+    visited.add(key);
+    parents.set(key,{state:item.key,step:{from:node,to:edge.to,id:edge.id}});
+    // A real purple segment, not a geometric crossing, completes an escape.
+    if(purple){finish=key;break;}
+    queue.push({node:edge.to,incoming:node,key});
    }
    if(finish)break;
   }
@@ -91,9 +94,9 @@ export function planReachableExplorerRoad(
   }
   const result:EscapeStep[]=[];
   let at=finish;
-  while(at!==to){
-   const step=parents.get(at);if(!step){escapes.set(cacheKey,null);return null;}
-   result.push(step);at=step.from;
+  while(at!==initial){
+   const item=parents.get(at);if(!item){escapes.set(cacheKey,null);return null;}
+   result.push(item.step);at=item.state;
   }
   result.reverse();
   escapes.set(cacheKey,result);
@@ -113,10 +116,10 @@ export function planReachableExplorerRoad(
  const maxTravel=extended?role==='highway'||role==='poi'?85000:60000:
   role==='highway'||role==='poi'?24000:14000;
 
- let winner:{from:string;to:string;id:string}|null=null;
+ let winner:{from:string;to:string;id:string;state:string}|null=null;
  while(heap.length&&diag.visitedPurpleNodes<maxVisits){
   const current=pop();
-  if(current.distance!==(distances.get(current.node)??Infinity))continue;
+  if(current.distance!==(distances.get(current.key)??Infinity))continue;
   if(current.distance>maxTravel){diag.reason='outside-search-distance';break;}
   diag.visitedPurpleNodes++;
   const links=graph.edges.get(current.node)??[];
@@ -125,9 +128,10 @@ export function planReachableExplorerRoad(
   for(const edge of links){
    if(edge.meters<=0||edge.taxiOnly||!eligible.has(edge.id)||explored.has(edge.id)||
       reservedRoads.has(edge.id)||reservedTargets.has(edge.to))continue;
+   if(forbiddenUTurn(graph,current.incoming,current.node,edge.to,undefined,false))continue;
    diag.reachableClassEdges++;
    if(!safeRoad(current.node,edge.to,edge.id))continue;
-   winner={from:current.node,to:edge.to,id:edge.id};break;
+   winner={from:current.node,to:edge.to,id:edge.id,state:current.key};break;
   }
   if(winner)break;
   for(const edge of links){
@@ -136,31 +140,39 @@ export function planReachableExplorerRoad(
    // A vehicle cannot cross any red road to reach its first eligible
    // discovery. It may transfer as far as necessary along existing purple.
    if(!purple)continue;
-   const next=current.distance+edge.meters;
-   if(next>maxTravel||next>=(distances.get(edge.to)??Infinity))continue;
-   distances.set(edge.to,next);
-   parent.set(edge.to,{from:current.node,nodes:[current.node,edge.to],ids:[edge.id]});
-   push({node:edge.to,distance:next});
+   if(forbiddenUTurn(graph,current.incoming,current.node,edge.to,undefined,false))continue;
+   const next=current.distance+edge.meters,key=turnStateKey(edge.to,current.node);
+   if(next>maxTravel||next>=(distances.get(key)??Infinity))continue;
+   distances.set(key,next);
+   parent.set(key,{state:current.key,nodes:[current.node,edge.to],ids:[edge.id]});
+   push({node:edge.to,incoming:current.node,key,distance:next});
   }
   // Roundabouts are a strictly bounded exception. They are inferred from
   // a CLOSED directed ring with two purple entrances, never from a red
   // street that simply leads to another undiscovered road.
   if(allowRoundabout)for(const bridge of roundaboutBridges(
    graph,current.node,explored,reservedRoads)){
-   const next=current.distance+bridge.meters;
-   if(next>maxTravel||next>=(distances.get(bridge.to)??Infinity))continue;
-   distances.set(bridge.to,next);
-   parent.set(bridge.to,{from:current.node,nodes:bridge.nodes,ids:bridge.ids});
-   push({node:bridge.to,distance:next});
+   let incoming=current.incoming,legal=true;
+   for(let i=0;i<bridge.ids.length;i++){
+    const from=bridge.nodes[i],to=bridge.nodes[i+1];
+    if(forbiddenUTurn(graph,incoming,from,to,undefined,false)||!(graph.edges.get(from)??[]).some(e=>e.id===bridge.ids[i]&&e.to===to&&!e.taxiOnly)){legal=false;break;}
+    incoming=from;
+   }
+   if(!legal)continue;
+   const key=turnStateKey(bridge.to,incoming),next=current.distance+bridge.meters;
+   if(next>maxTravel||next>=(distances.get(key)??Infinity))continue;
+   distances.set(key,next);
+   parent.set(key,{state:current.key,nodes:bridge.nodes,ids:bridge.ids});
+   push({node:bridge.to,incoming,key,distance:next});
   }
  }
  if(!winner){
   if(!extended&&eligible.size>0)
    return planReachableExplorerRoad(graph,start,explored,eligible,
-    reservedRoads,reservedTargets,role,'extended',allowRoundabout);
+    reservedRoads,reservedTargets,role,'extended',allowRoundabout,incomingNode);
   if(!allowRoundabout&&eligible.size>0)
    return planReachableExplorerRoad(graph,start,explored,eligible,
-    reservedRoads,reservedTargets,role,'local',true);
+    reservedRoads,reservedTargets,role,'local',true,incomingNode);
   if(diag.reason==='no-connected-class-road'&&diag.visitedPurpleNodes>=maxVisits)
    diag.reason='search-node-budget';
   else if(diag.reason==='no-connected-class-road'&&escapeSearchBudgetHit)
@@ -169,12 +181,12 @@ export function planReachableExplorerRoad(
    diag.reason='one-way-no-legal-exit';
   return {route:null,diagnostic:diag};
  }
- const selected=winner as {from:string;to:string;id:string};
+ const selected=winner as {from:string;to:string;id:string;state:string};
  const segments:Array<{nodes:string[];ids:string[]}>=[],ringTransit:string[]=[];
- let at=selected.from;
- while(at!==start){
+ let at=selected.state;
+ while(at!==initialKey){
   const step=parent.get(at);if(!step)return {route:null,diagnostic:{...diag,reason:'broken-parent-route'}};
-  segments.push(step);at=step.from;
+  segments.push(step);at=step.state;
   if(segments.length>maxVisits)return {route:null,diagnostic:{...diag,reason:'route-too-long'}};
  }
  segments.reverse();

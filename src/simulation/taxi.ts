@@ -5,6 +5,7 @@ import {passengerCompatible,type PassengerKind} from './passengerProfiles';
 import {passengerPickupSatisfaction} from './taxiAdvancedMatching';
 import type {PassengerPlaceKind} from './passengerPlaces';
 import {explorerClassEligible} from './explorerRoles';
+import {forbiddenUTurn} from './roadTurnRules';
 import type {Company} from '../company';
 export type Point=[number,number];
 export type Taxi = {
@@ -64,11 +65,14 @@ export type Taxi = {
   lastRepositionAt?:number;
   /** Stop an empty repositioning journey at its NEXT real road junction. */
   repositionStopPending?:boolean;
+  /** Finish the active segment before stopping an explorer for operations. */
+  explorationStopPending?:boolean;
   completed: number;
   journeyEdges?: string[];
   // Last completed road approach, retained across separate assignments.
   lastRoadFrom?: string;
   lastRoadTo?: string;
+  lastRoadId?: string;
   scoutingRuns?: number;
   // Persist the local road section across dispatches and page reloads.
   explorationSection?: string;
@@ -344,31 +348,6 @@ export function nearbyRoadNodes(graph:RoadGraph,point:Point,maxMeters=35,limit=8
  candidates.sort((a,b)=>a.distance-b.distance||a.id.localeCompare(b.id));
  return candidates.slice(0,limit).map(c=>c.id);
 }
-// Compare the actual geometry, not just identical node IDs: OSM often
-// represents a straight reversal as two different short road segments.
-function forbiddenUTurn(graph:RoadGraph,previous:string,current:string,next:string,allowed?:Set<string>,allowTaxiOnly=true):boolean{
- const a=graph.nodes.get(previous),b=graph.nodes.get(current),c=graph.nodes.get(next);
- if(!a||!b||!c)return previous===next;
- const lat=b[1]*Math.PI/180,scale=Math.cos(lat);
- const ax=(b[0]-a[0])*scale,ay=b[1]-a[1];
- const bx=(c[0]-b[0])*scale,by=c[1]-b[1];
- const magnitude=Math.hypot(ax,ay)*Math.hypot(bx,by);
- const reversal=magnitude>1e-15&&(ax*bx+ay*by)/magnitude < -0.94;
- if(!reversal&&previous!==next)return false;
- // A dead end has no legal forward/side exit; ignore the reversing option.
- return (graph.edges.get(current)??[]).some(e=>
-  (!e.taxiOnly||allowTaxiOnly)&&
-  (!allowed||allowed.has(e.id)||(allowTaxiOnly&&e.taxiOnly))&&e.to!==next&&e.to!==previous&&
-  !forbiddenTurnGeometry(graph,previous,current,e.to));
-}
-function forbiddenTurnGeometry(graph:RoadGraph,previous:string,current:string,next:string):boolean{
- const a=graph.nodes.get(previous),b=graph.nodes.get(current),c=graph.nodes.get(next);
- if(!a||!b||!c)return previous===next;
- const scale=Math.cos(b[1]*Math.PI/180);
- const x=(b[0]-a[0])*scale,y=b[1]-a[1],u=(c[0]-b[0])*scale,v=c[1]-b[1];
- const denom=Math.hypot(x,y)*Math.hypot(u,v);
- return previous===next||(denom>1e-15&&(x*u+y*v)/denom < -0.94);
-}
 // Turn-aware Dijkstra: the state includes the incoming road node. A shortest
 // path to an intersection must not erase another valid approach direction.
 function turnAwareRoute(graph:RoadGraph,from:string,to:string,allowed?:Set<string>,timed=false,incoming='',allowTaxiOnly=true,maxVisits=150000,heuristic=false):{path:Point[];edgeIds:string[];length:number}|null{
@@ -425,6 +404,75 @@ export function routeTraffic(graph:RoadGraph,from:string,to:string,incoming='',a
 export type DirectedRoadAnchor={
  edgeId:string;fromNode:string;toNode:string;position:Point;
 };
+/** Resolve an actual directed road from the OSM edge ID and its path
+ * geometry. Older synthetic/coordinate-keyed graphs use nearby endpoints. */
+export function directedRoadLeg(graph:RoadGraph,edgeId:string,start:Point,end:Point):DirectedRoadAnchor|undefined{
+ const parts=edgeId.split(':');
+ const candidateIds=new Set<string>();
+ if(parts.length>=3){
+  for(const id of parts.slice(-2))if(graph.nodes.has(id))candidateIds.add(id);
+ }
+ if(!candidateIds.size){
+  for(const id of nearbyRoadNodes(graph,start,4,12))candidateIds.add(id);
+  for(const id of nearbyRoadNodes(graph,end,4,12))candidateIds.add(id);
+ }
+ let best:DirectedRoadAnchor|undefined,bestScore=Infinity;
+ for(const fromNode of candidateIds){
+  const a=graph.nodes.get(fromNode);if(!a)continue;
+  for(const e of graph.edges.get(fromNode)??[]){
+   if(e.id!==edgeId||e.meters<=0)continue;
+   const b=graph.nodes.get(e.to);if(!b||meters(b,end)>3)continue;
+   const scale=Math.cos(b[1]*Math.PI/180);
+   const dot=(end[0]-start[0])*(b[0]-a[0])*scale*scale+(end[1]-start[1])*(b[1]-a[1]);
+   if(dot<=0||segmentOffsetMeters(start,a,b)>3)continue;
+   const score=meters(b,end)+segmentOffsetMeters(start,a,b);
+   if(score<bestScore){bestScore=score;best={edgeId,fromNode,toNode:e.to,position:end};}
+  }
+ }
+ return best;
+}
+
+/** Preserve the route's incoming direction at a new mission or a projected
+ * successor endpoint. Recover old saved coordinate keys without treating
+ * two geometrically crossing OSM levels as a real junction. */
+export function vehicleRoadApproach(
+ graph:RoadGraph,vehicle:Pick<Taxi,'position'|'path'|'edgeIds'|'leg'|'distanceIntoLeg'|'lastRoadFrom'|'lastRoadTo'|'lastRoadId'>,
+ at:Point=vehicle.position,routeEnd=false,
+):DirectedRoadAnchor|undefined{
+ const active=routeEnd?vehicle.edgeIds.length-1:vehicle.leg;
+ if(active>=0&&active<vehicle.edgeIds.length&&vehicle.path[active]&&vehicle.path[active+1]&&
+  (routeEnd||vehicle.distanceIntoLeg>0.01)){
+  const a=directedRoadLeg(graph,vehicle.edgeIds[active],vehicle.path[active],vehicle.path[active+1]);
+  if(a)return {...a,position:at};
+ }
+ const previous=routeEnd?vehicle.edgeIds.length-1:vehicle.leg-1;
+ if(previous>=0&&vehicle.path[previous]&&vehicle.path[previous+1]){
+  const a=directedRoadLeg(graph,vehicle.edgeIds[previous],vehicle.path[previous],vehicle.path[previous+1]);
+  if(a&&meters(graph.nodes.get(a.toNode)!,at)<=3)return {...a,position:at};
+ }
+ const from=vehicle.lastRoadFrom,to=vehicle.lastRoadTo;
+ if(!from||!to)return undefined;
+ if(graph.nodes.has(from)&&graph.nodes.has(to)&&meters(graph.nodes.get(to)!,at)<=3){
+  const edge=(graph.edges.get(from)??[]).find(e=>e.to===to&&(!vehicle.lastRoadId||e.id===vehicle.lastRoadId));
+  if(edge)return {edgeId:edge.id,fromNode:from,toNode:to,position:at};
+ }
+ // Saves from earlier releases stored longitude/latitude keys instead of
+ // OSM IDs. Match a real incoming edge using both coordinates.
+ const decode=(value:string):Point|undefined=>{
+  const parts=value.split(',').map(Number);
+  return parts.length===2&&parts.every(Number.isFinite)?[parts[0],parts[1]]:undefined;
+ };
+ const a=decode(from),b=decode(to);
+ if(!a||!b||meters(b,at)>3)return undefined;
+ for(const id of nearbyRoadNodes(graph,a,3,12)){
+  for(const edge of graph.edges.get(id)??[]){
+   const end=graph.nodes.get(edge.to);
+   if(end&&meters(end,b)<=3&&(!vehicle.lastRoadId||edge.id===vehicle.lastRoadId))
+    return {edgeId:edge.id,fromNode:id,toNode:edge.to,position:at};
+  }
+ }
+ return undefined;
+}
 export type AnchoredRouteResult={
  path:Point[]|null;edgeIds:string[]|null;
  reason:'ok'|'active-edge-missing'|'active-edge-not-directed'|'position-off-edge'|'target-unloaded'|'no-directed-path';
@@ -437,13 +485,13 @@ function segmentOffsetMeters(point:Point,a:Point,b:Point):number{
  return meters(point,[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]);
 }
 export function routeFromDirectedRoad(
- graph:RoadGraph,anchor:DirectedRoadAnchor,targetNode:string,discovered?:Set<string>,
+ graph:RoadGraph,anchor:DirectedRoadAnchor,targetNode:string,discovered?:Set<string>,allowTaxiOnly=true,
 ):AnchoredRouteResult{
  const a=graph.nodes.get(anchor.fromNode),b=graph.nodes.get(anchor.toNode);
  if(!a||!b)return{path:null,edgeIds:null,reason:'active-edge-missing'};
  const edges=graph.edges.get(anchor.fromNode)??[];
  const matching=edges.find(edge=>edge.id===anchor.edgeId&&edge.to===anchor.toNode);
- if(!matching)return{path:null,edgeIds:null,reason:'active-edge-not-directed'};
+ if(!matching||matching.taxiOnly&&!allowTaxiOnly)return{path:null,edgeIds:null,reason:'active-edge-not-directed'};
  if(!graph.nodes.has(targetNode))return{path:null,edgeIds:null,reason:'target-unloaded'};
  if(!anchor.position.every(Number.isFinite)||segmentOffsetMeters(anchor.position,a,b)>12)
   return{path:null,edgeIds:null,reason:'position-off-edge'};
@@ -453,8 +501,8 @@ export function routeFromDirectedRoad(
   return{path:null,edgeIds:null,reason:'no-directed-path'};
  const remaining=meters(anchor.position,b);
  const onward=discovered
-  ?routeDiscovered(graph,anchor.toNode,targetNode,discovered,anchor.fromNode)
-  :route(graph,anchor.toNode,targetNode,anchor.fromNode);
+  ?routeDiscovered(graph,anchor.toNode,targetNode,discovered,anchor.fromNode,allowTaxiOnly)
+  :route(graph,anchor.toNode,targetNode,anchor.fromNode,allowTaxiOnly);
  if(!onward)return{path:null,edgeIds:null,reason:'no-directed-path'};
  const path=remaining>0.5?[anchor.position,...onward.path]:onward.path;
  const edgeIds=remaining>0.5?[anchor.edgeId,...onward.edgeIds]:onward.edgeIds;
@@ -690,7 +738,8 @@ export function routeDiscovered(graph:RoadGraph,from:string,to:string,discovered
 }
 export function assignPassenger(taxi:Taxi,graph:RoadGraph,mission:PassengerRequest,discovered?:Set<string>,eligibleStops?:Set<string>):Taxi|null{
  if(taxi.status!=='IDLE'||!passengerCompatible(taxi,mission))return null;
- const start=nearest(graph,taxi.position),pickup=nearest(graph,mission.pickup);
+ const approach=vehicleRoadApproach(graph,taxi);
+ const start=approach?.toNode??nearest(graph,taxi.position),pickup=nearest(graph,mission.pickup);
  if(!start||!pickup)return null;
  if(discovered){
   // Reuse the dispatch-wide eligibility index instead of scanning the entire
@@ -702,7 +751,12 @@ export function assignPassenger(taxi:Taxi,graph:RoadGraph,mission:PassengerReque
  // Empty taxis may return from fuel, hotels or rest stops on undiscovered roads.
  // The pickup transfer is operational travel, not exploration; passenger trips
  // remain restricted to discovered roads in the TO_PICKUP -> TO_DROPOFF transition.
- const toPickup=routeTraffic(graph,start,pickup,taxi.lastRoadTo===start?taxi.lastRoadFrom??'':'');
+ const incoming=approach?.toNode===start?approach.fromNode:'';
+ let toPickup=routeTraffic(graph,start,pickup,incoming);
+ if(approach&&meters(taxi.position,graph.nodes.get(start)!)>0.5){
+  const anchored=routeFromDirectedRoad(graph,approach,pickup);
+  toPickup=anchored.path&&anchored.edgeIds?{path:anchored.path,edgeIds:anchored.edgeIds,length:passengerRouteMetres(anchored.path)}:null;
+ }
  if(!toPickup||passengerRouteMetres(toPickup.path)>6500)return null;
  return{...taxi,status:'TO_PICKUP',path:toPickup.path,edgeIds:toPickup.edgeIds,journeyEdges:[],leg:0,distanceIntoLeg:0,pickup:mission.pickup,dropoff:mission.dropoff,fare:mission.fare,activeJobId:mission.id,jobSurgeMultiplier:mission.fareMultiplier??1,
   jobTripType:mission.tripType??'local',jobPassengerType:mission.passengerType,jobPassengerCount:mission.partySize,
@@ -839,7 +893,7 @@ export async function dispatchScout(
  if(!start)return taxi;
  // An explorer may depart only from a revealed (already discovered) junction.
  // It can discover an adjacent eligible edge, not jump across red transit roads.
- incomingNode??=taxi.lastRoadTo===start?taxi.lastRoadFrom:undefined;
+ incomingNode??=vehicleRoadApproach(graph,taxi)?.fromNode;
  const revealed=sharedRevealed??new Set(exploredRoadNodes(graph,explored,hq));
  // HQ proximity is not discovery. Every specialist must begin at a node
  // touching an actually purple-discovered road (including successors).
@@ -921,8 +975,8 @@ export async function dispatchScout(
    if(taxi.kind==='explorer'&&edge.taxiOnly)continue;
    if(taxi.kind==='explorer'&&_allowedRoads&&!_allowedRoads.has(edge.id))continue;
 
-   // Routing can reverse at a junction when needed to reach the next specialist road.
-   // The turn restriction is a preference, not a reason to strand a scout.
+   const approach=node===start?incomingNode:previous.get(node)?.from;
+   if(approach&&forbiddenUTurn(graph,approach,node,edge.to,undefined,taxi.kind!=='explorer'))continue;
    const isNew=(!regionalCandidates||regionalCandidates.has(edge.id))&&(!discoveryAllowed||discoveryAllowed.has(edge.id))&&!explored.has(edge.id)&&!reservedEdges.has(edge.id)&&!reservedTargets.has(edge.to);
    // Reach the frontier through actual connected graph edges; a transit road
    // does not become discovered merely because it was used to get here.
@@ -1131,7 +1185,7 @@ export function speedForEdge(graph:RoadGraph,id:string|undefined):number{
  }
  return index.get(id)??50;
 }
-export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=trafficGameTime()):{taxi:Taxi;crossed:string[];distanceMeters:number}{
+export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=trafficGameTime()):{taxi:Taxi;crossed:string[];distanceMeters:number;blockedTurn?:boolean}{
  if(taxi.status==='IDLE'||taxi.path.length<2||realSeconds<=0)return{taxi,crossed:[],distanceMeters:0};
  const t={...taxi};
  const crossed:string[]=[];
@@ -1140,6 +1194,14 @@ export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=
  let time=Math.min(realSeconds,5)*GAME_SPEED;
  while(time>0.00001&&t.leg<t.path.length-1){
   const a=t.path[t.leg],b=t.path[t.leg+1];
+  if(t.distanceIntoLeg<=.01){
+   const incoming=vehicleRoadApproach(graph,t);
+   const next=directedRoadLeg(graph,t.edgeIds[t.leg]??'',a,b);
+   if(incoming&&next&&incoming.toNode===next.fromNode&&
+    forbiddenUTurn(graph,incoming.fromNode,incoming.toNode,next.toNode,undefined,!t.kind||t.kind==='taxi')){
+    t.speedKph=0;return {taxi:t,crossed,distanceMeters,blockedTurn:true};
+   }
+  }
   const length=meters(a,b);
   const roadSpeed=clamp(speedForEdge(graph,t.edgeIds[t.leg]),5,160);
   const drivingSpeed=(!taxi.kind||taxi.kind==='taxi')?
@@ -1156,12 +1218,13 @@ export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=
   time-=stepSeconds;
   if(t.distanceIntoLeg>=length-0.0001){
    const id=t.edgeIds[t.leg];if(id)crossed.push(id);
-   t.lastRoadFrom=key(a);t.lastRoadTo=key(b);
+   const approach=id?directedRoadLeg(graph,id,a,b):undefined;
+   t.lastRoadFrom=approach?.fromNode??key(a);t.lastRoadTo=approach?.toNode??key(b);t.lastRoadId=id;
    t.leg++;t.distanceIntoLeg=0;t.position=b;
    if(t.leg<t.path.length-1){
     t.speedKph=clamp(speedForEdge(graph,t.edgeIds[t.leg]),5,160);
    }
-   if(t.status==='REPOSITIONING'&&t.repositionStopPending)break;
+   if(t.status==='REPOSITIONING'&&t.repositionStopPending||t.kind==='explorer'&&t.explorationStopPending)break;
   }
   if(stepSeconds<=0&&remaining>0)break;
  }
@@ -1200,6 +1263,29 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
   // meter when a route exceeds its original estimated distance.
   ...(taxi.status==='TO_DROPOFF'?{jobDrivenMeters:
    Math.max(0,(taxi.jobDrivenMeters??0)+advanced.distanceMeters)}:{})};
+ // Final movement guard: saved or asynchronous routes must not perform an
+ // illegal reversal even if they escaped the current dispatch validator.
+ if(advanced.blockedTurn){
+  if(t.kind==='explorer'){
+   t={...t,status:'IDLE',path:[],edgeIds:[],leg:0,distanceIntoLeg:0,speedKph:0,
+    routeInvalid:true,discoveryEdgeIds:[],escapeTransitEdgeIds:[],journeyEdges:[],
+    explorationStopPending:undefined};
+  }else{
+   const approach=vehicleRoadApproach(graph,t),destination=t.path.at(-1);
+   const target=destination?nearest(graph,destination):'';
+   const onward=approach&&target?(t.status==='TO_DROPOFF'&&_discoveredRoads?
+    routeDiscovered(graph,approach.toNode,target,_discoveredRoads,approach.fromNode,true):
+    route(graph,approach.toNode,target,approach.fromNode,!t.kind||t.kind==='taxi')):null;
+   if(onward&&onward.edgeIds.length)t={...t,path:onward.path,edgeIds:onward.edgeIds,leg:0,distanceIntoLeg:0,routeInvalid:false};
+   else t={...t,speedKph:0,routeInvalid:true};
+  }
+  return {taxi:t,earned:0,finished:false,discovered:newlyDiscovered,distanceMeters:advanced.distanceMeters};
+ }
+ if(t.kind==='explorer'&&t.explorationStopPending&&advanced.crossed.length){
+  t={...t,status:'IDLE',path:[],edgeIds:[],leg:0,distanceIntoLeg:0,
+   speedKph:0,explorationStopPending:undefined,journeyEdges:[]};
+  return {taxi:t,earned:0,finished:false,discovered:newlyDiscovered,distanceMeters:advanced.distanceMeters};
+ }
  // The driver has gone off duty or needs fuel. Stop at the first
  // completed directed OSM junction, never teleport to a nearest node or
  // continue across the network while off shift.
@@ -1212,11 +1298,12 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
  }
  if(t.leg<t.path.length-1)return{taxi:t,earned:0,finished:false,discovered:newlyDiscovered,distanceMeters:advanced.distanceMeters};
  if(t.status==='TO_PICKUP'&&t.dropoff){
-  const from=nearest(graph,t.position),to=nearest(graph,t.dropoff);
+  const approach=vehicleRoadApproach(graph,t);
+  const from=approach?.toNode??nearest(graph,t.position),to=nearest(graph,t.dropoff);
   const next=_discoveredRoads?routeDiscovered(graph,from,to,_discoveredRoads,
-   t.lastRoadTo===from?t.lastRoadFrom??'':'',false,
+   approach?.toNode===from?approach.fromNode:'',false,
    t.jobTripType==='regional'||t.jobTripType==='intercity'?100000:150000):
-   route(graph,from,to,t.lastRoadTo===from?t.lastRoadFrom??'':'');
+   route(graph,from,to,approach?.toNode===from?approach.fromNode:'');
   if(next&&next.path.length>1){
    const actualMeters=next.path.slice(1).reduce((sum,p,i)=>sum+meters(next.path[i],p),0);
    // One-time predicted congestion on the *verified passenger route*;

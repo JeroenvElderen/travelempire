@@ -23,6 +23,7 @@ import {GREEK_DISTRICT_DEMAND_PLACES,type PassengerDemandPlace} from './simulati
 import {generateSuppliers} from './generatedSuppliers';
 import {executeMarketTrade,type MarketSide} from './resourceMarket';
 import type {TrafficIncident} from './simulation/trafficConditions';
+import {forbiddenUTurn} from './simulation/roadTurnRules';
 import {isTaxiDispatchMode,type TaxiDispatchMode} from './simulation/taxiDispatchStrategy';
 import {weatherTaxiSpeedFactor} from './simulation/livingWorld';
 import {legacyFreightEligible,planConstructionFreight,retrofitLegacyProjectFreight} from './constructionLogistics';
@@ -68,7 +69,7 @@ import {bookAccounting,settleAccounting,periodMonth,depreciationTick,accountingO
 import type {AccountingSettings} from './simulation/taxi';
 import type {DepotUpgradeKind,DepotFinanceRecord} from './simulation/taxi';
 import type {EconomyUpgrade} from "./simulation/taxi";
-import {loadFleet,saveFleet,tickTaxi,DRIVER_COST,nearest,route,type RoadGraph,type FleetState, type Taxi, type PassengerRequest,meters,type FinancialTransaction} from "./simulation/taxi";
+import {loadFleet,saveFleet,tickTaxi,DRIVER_COST,nearest,route,routeFromDirectedRoad,vehicleRoadApproach,directedRoadLeg,type RoadGraph,type FleetState, type Taxi, type PassengerRequest,meters,type FinancialTransaction} from "./simulation/taxi";
 import {registerNewRoadDistance} from './simulation/explorerDiscoveryDistance';
 import {passengerRouteIssue,watchPassengerProgress,type PassengerProgressWatch} from './simulation/passengerRouteRecovery';
 import {adoptTaxiTrafficDetour,type TaxiTrafficDetour,type MovingTrafficSnapshot} from './simulation/taxiTrafficReroute';
@@ -1123,6 +1124,9 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
        // because a worker snapshot temporarily lacks that road ID.
        const activeRoadId=t.edgeIds[t.leg];
        if(!assigned.routeInvalid&&activeRoadId&&roadLengthByIdRef.current.has(activeRoadId))return t;
+       if(t.distanceIntoLeg>0.01&&activeRoadId&&roadLengthByIdRef.current.has(activeRoadId)){
+        return {...t,path:t.path.slice(0,t.leg+2),edgeIds:t.edgeIds.slice(0,t.leg+1),explorationStopPending:true};
+       }
        return {...t,status:'IDLE',path:[],edgeIds:[],leg:0,distanceIntoLeg:0,speedKph:0};
       }
      if(assigned.edgeIds.length>t.leg&&
@@ -1175,7 +1179,17 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
      // that would rewind the marker and trigger EXPLORING/IDLE oscillation.
      if(t.kind==='explorer'&&t.status==='IDLE'&&assigned?.status==='EXPLORING'&&
         (!assigned.path.length||meters(t.position,assigned.path[0])>15))return t;
-     return t.status==='IDLE'&&!t.deliveryUntil&&assigned&&assigned.status!=='IDLE'?assigned:t;
+     if(t.status==='IDLE'&&assigned&&assigned.path.length>1&&assigned.edgeIds.length){
+     const currentGraph=graphRef.current;
+     if(meters(t.position,assigned.path[0])>3)return t;
+     if(currentGraph){
+      const incoming=vehicleRoadApproach(currentGraph,t);
+      const next=directedRoadLeg(currentGraph,assigned.edgeIds[0],assigned.path[0],assigned.path[1]);
+      if(incoming&&next&&incoming.toNode===next.fromNode&&
+       forbiddenUTurn(currentGraph,incoming.fromNode,incoming.toNode,next.toNode,undefined,!t.kind||t.kind==='taxi'))return t;
+     }
+    }
+    return t.status==='IDLE'&&!t.deliveryUntil&&assigned&&assigned.status!=='IDLE'?assigned:t;
    })}));
    const queue=message.queue.filter(q=>q.expiresAt>Date.now());
    queueRef.current=queue;
@@ -1766,7 +1780,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
          position:[...delivered.position],status:delivered.status,at:now,
          graph,path:null,edgeIds:null,ready:false});
         worker.postMessage({type:'operationalRoute',revision:graphRevisionRef.current,
-         requestId,vehicleId:delivered.id,purpose:'shift',from:delivered.position,allowTaxiOnly:delivered.kind!=='explorer'&&delivered.kind!=='surveyor'&&delivered.kind!=='recovery',
+         requestId,vehicleId:delivered.id,purpose:'shift',from:delivered.position,approach:vehicleRoadApproach(graph,delivered),allowTaxiOnly:delivered.kind!=='explorer'&&delivered.kind!=='surveyor'&&delivered.kind!=='recovery',
          targets:stops.map(p=>p.position)});
        }
        // IDLE means waiting for a route, not sleeping. Dispatcher eligibility
@@ -1839,7 +1853,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
          if(worker&&workerReadyRef.current){
           const requestId=++routeSequenceRef.current;
           operationalRoutesRef.current.set(key,{requestId,purpose:'shift',position:[...delivered.position],status:delivered.status,at:now,graph,path:null,edgeIds:null,ready:false});
-          worker.postMessage({type:'operationalRoute',revision:graphRevisionRef.current,requestId,vehicleId:key,purpose:'shift',from:delivered.position,allowTaxiOnly:delivered.kind!=='explorer'&&delivered.kind!=='surveyor'&&delivered.kind!=='recovery',targets:stops.map(p=>p.position)});
+          worker.postMessage({type:'operationalRoute',revision:graphRevisionRef.current,requestId,vehicleId:key,purpose:'shift',from:delivered.position,approach:vehicleRoadApproach(graph,delivered),allowTaxiOnly:delivered.kind!=='explorer'&&delivered.kind!=='surveyor'&&delivered.kind!=='recovery',targets:stops.map(p=>p.position)});
          }
         }
         return delivered;
@@ -1882,7 +1896,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
       if(worker&&workerReadyRef.current){
        const requestId=++routeSequenceRef.current;
        operationalRoutesRef.current.set(key,{requestId,purpose:'service',position:[...delivered.position],status:delivered.status,at:now,graph,path:null,edgeIds:null,ready:false});
-       worker.postMessage({type:'operationalRoute',revision:graphRevisionRef.current,requestId,vehicleId:key,purpose:'service',from:delivered.position,allowTaxiOnly:delivered.kind!=='explorer'&&delivered.kind!=='surveyor'&&delivered.kind!=='recovery',targets:nearby.map(p=>p.position)});
+       worker.postMessage({type:'operationalRoute',revision:graphRevisionRef.current,requestId,vehicleId:key,purpose:'service',from:delivered.position,approach:vehicleRoadApproach(graph,delivered),allowTaxiOnly:delivered.kind!=='explorer'&&delivered.kind!=='surveyor'&&delivered.kind!=='recovery',targets:nearby.map(p=>p.position)});
       }
       return delivered;
      }
@@ -1981,19 +1995,20 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
      const remainingKm=energyRangeKm(delivered);
      const stationCount=stationsRef.current.size;
      const cached=fuelPlanCacheRef.current.get(delivered.id);
-     const planFresh=cached&&now-cached.at<10000&&cached.graph===graph&&cached.stationCount===stationCount&&meters(cached.position,delivered.position)<300;
+     const fuelRouteAtJunction=delivered.status==='IDLE'&&!!delivered.refillRequested;
+     const planFresh=cached&&now-cached.at<10000&&cached.graph===graph&&cached.stationCount===stationCount&&meters(cached.position,delivered.position)<(fuelRouteAtJunction?2:300);
      let fuelTarget=planFresh?cached.target:null;
      if(!planFresh&&graph){
       const pending=pendingFuelRef.current.get(delivered.id);
       const worker=dispatchWorkerRef.current;
-      if(worker&&workerReadyRef.current&&(!pending||pending.graph!==graph||now-pending.at>12000||meters(pending.position,delivered.position)>300)){
+      if(worker&&workerReadyRef.current&&(!pending||pending.graph!==graph||now-pending.at>12000||meters(pending.position,delivered.position)>(fuelRouteAtJunction?2:300))){
        const candidates=[...stationsRef.current.values()]
         .filter(st=>st.kind===((delivered.vehicleFuel??'').toLowerCase().includes('electric')?'charging':'fuel')&&st.access!=='private'&&st.access!=='no')
         .sort((x,y)=>meters(delivered.position,[x.lng,x.lat])-meters(delivered.position,[y.lng,y.lat])).slice(0,12);
        const targets=candidates.map(st=>({point:[st.lng,st.lat] as [number,number],depot:false}));
        const requestId=++routeSequenceRef.current;
        pendingFuelRef.current.set(delivered.id,{requestId,position:[...delivered.position],at:now,graph});
-       worker.postMessage({type:'fuelPlan',revision:graphRevisionRef.current,requestId,vehicleId:delivered.id,from:delivered.position,targets,allowTaxiOnly:delivered.kind!=='explorer'&&delivered.kind!=='surveyor'&&delivered.kind!=='recovery'});
+       worker.postMessage({type:'fuelPlan',revision:graphRevisionRef.current,requestId,vehicleId:delivered.id,from:delivered.position,approach:vehicleRoadApproach(graph,delivered),targets,allowTaxiOnly:delivered.kind!=='explorer'&&delivered.kind!=='surveyor'&&delivered.kind!=='recovery'});
       }
       fuelTarget=cached?.target??null;
      }
@@ -2007,9 +2022,10 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
      // teleport to a nearby bridge/tunnel, never force the night shift.
      const stopReposition=passengerTaxi&&delivered.status==='REPOSITIONING'&&
       (!canAcceptPassengerJob(delivered,old.drivers??[],gameNow)||needsEnergy);
-     let working=stopExploring?{...delivered,status:'IDLE' as const,path:[],edgeIds:[],leg:0,distanceIntoLeg:0,speedKph:0,journeyEdges:[]}:
+     let working=stopExploring?{...delivered,explorationStopPending:true,refillRequested:true}:
       stopReposition?{...delivered,repositionStopPending:true}:delivered;
      if(working.status==='IDLE'&&needsEnergy&&fuelTarget&&fuelTarget.roadKm<=remainingKm*0.95&&
+       (!fuelTarget.path?.path.length||meters(working.position,fuelTarget.path.path[0])<=2)&&
        (working.kind!=='explorer'||canDepartPurple(working))){
       const target=fuelTarget;
       if(target.path&&target.path.path.length<2)working={...working,status:'REFUELLING',refillDestination:target.point,refillAtDepot:target.depot,refillRequested:false};
@@ -2685,7 +2701,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
    setFleet(old=>({...old,taxis:old.taxis.map(t=>t.id!==id?t:path.length<2?{...t,status:'PAUSED' as const,pauseAtHome:false,path:[],edgeIds:[],leg:0,distanceIntoLeg:0,speedKph:0}:{...t,status:'RETURNING' as const,pauseAtHome:true,refillDestination:undefined,path,edgeIds,leg:0,distanceIntoLeg:0,speedKph:0,journeyEdges:[]})}));
    setSimError('');
   }});
-  worker.postMessage({type:'routeRequest',revision:graphRevisionRef.current,requestId,from:explorer.position,to:target});
+  worker.postMessage({type:'routeRequest',revision:graphRevisionRef.current,requestId,from:explorer.position,to:target,approach:vehicleRoadApproach(graph,explorer),allowTaxiOnly:false});
  };
  const depots=company?.depots??[];
  const assignDepot=(id:string,depotId:string)=>{
@@ -2742,8 +2758,10 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
   const taxi=fleet.taxis.find(t=>t.id===id);if(!taxi||!graph||!company||taxi.status!=='IDLE'&&taxi.status!=='PAUSED'){setSimError('Vehicle must be idle or paused to return to depot.');return;}
   const depot=depots.find(d=>d.id===taxi.depotId);
   const target:[number,number]=depot?[depot.lng,depot.lat]:[company.headquarters.lng,company.headquarters.lat];
-  const start=nearest(graph,taxi.position),end=nearest(graph,target);if(!start||!end){setSimError('Depot roads are not loaded.');return;}
-  const path=route(graph,start,end);if(!path){setSimError('No connected road route to assigned depot.');return;}
+  const approach=vehicleRoadApproach(graph,taxi);
+  const start=approach?.toNode??nearest(graph,taxi.position),end=nearest(graph,target);if(!start||!end){setSimError('Depot roads are not loaded.');return;}
+  const anchored=approach&&meters(taxi.position,graph.nodes.get(start)!)>0.5?routeFromDirectedRoad(graph,approach,end,undefined,taxi.kind!=='explorer'):null;
+  const path=anchored?anchored.path&&anchored.edgeIds?{path:anchored.path,edgeIds:anchored.edgeIds}:null:route(graph,start,end,approach?.fromNode??'',taxi.kind!=='explorer');if(!path){setSimError('No connected road route to assigned depot.');return;}
   setFleet(old=>({...old,taxis:old.taxis.map(t=>t.id!==id?t:path.path.length<2?{...t,status:'PAUSED' as const,pauseAtHome:false,path:[],edgeIds:[],speedKph:0}:{...t,status:'RETURNING' as const,pauseAtHome:true,path:path.path,edgeIds:path.edgeIds,leg:0,distanceIntoLeg:0,speedKph:0,refillDestination:undefined,journeyEdges:[]})}));setSimError('');
  };
  const upgradeDepot=(depotId:string,kind:DepotUpgradeKind)=>{
@@ -3022,7 +3040,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
        kind:'ferry-booked',description:'Passenger ferry ticket booked for '+offer.routeId,
        at:Date.now()}]);
      }});
-    worker.postMessage({type:'routeRequest',revision:graphRevisionRef.current,requestId,from:scout.position,to:offer.boarding,discoveredOnly:true});
+    worker.postMessage({type:'routeRequest',revision:graphRevisionRef.current,requestId,from:scout.position,to:offer.boarding,approach:vehicleRoadApproach(graph,scout),discoveredOnly:true,allowTaxiOnly:false});
     break; // At most one passenger ticket route search per scan.
    }
   },12000);

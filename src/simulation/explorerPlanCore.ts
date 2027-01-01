@@ -35,19 +35,19 @@ export function planSpecialistMission(
  role:Taxi['explorerRole'],
  eligible:(tier:Taxi['explorerRole'])=>Set<string>,
  reservedEdges:ReadonlySet<string>,reservedTargets:ReadonlySet<string>,
- options:{fallbackAllowed?:boolean;maxVisits?:number}={},
+ options:{fallbackAllowed?:boolean;maxVisits?:number;incomingNode?:string}={},
 ):ExplorerSearchDecision{
  const tier=specialistFallbackRoles(role)[0]!;
  const allowed=eligible(tier);
  const primary=planConnectedFrontier(graph,startNode,discovered,allowed,
-  reservedEdges,reservedTargets,tier,options.maxVisits??75000);
+  reservedEdges,reservedTargets,tier,options.maxVisits??75000,undefined,options.incomingNode);
  if(primary.route)return {...primary,tier,state:'planned',reason:'planned-all-roads'};
  if(!explorerSearchConclusive(primary.diagnostic.reason))
   return {...primary,tier,state:'incomplete',reason:primary.diagnostic.reason};
  if(options.fallbackAllowed===false)
   return {...primary,tier,state:'incomplete',reason:'directed-fallback-pending'};
  const directed=planReachableExplorerRoad(graph,startNode,new Set(discovered),
-  allowed,new Set(reservedEdges),new Set(reservedTargets),tier);
+  allowed,new Set(reservedEdges),new Set(reservedTargets),tier,'local',false,options.incomingNode);
  if(directed.route)return {...directed,tier,state:'planned',reason:'planned-all-roads-directed'};
  if(!explorerSearchConclusive(directed.diagnostic.reason))
   return {...directed,tier,state:'incomplete',reason:directed.diagnostic.reason};

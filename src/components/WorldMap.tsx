@@ -31,7 +31,8 @@ import {freightPosition,freightStage,freightStatusLabel,type ConstructionFreight
 import {Map as MapIcon,Satellite} from 'lucide-react';
 import type {Headquarters} from '../company';
 import {driverSchedule} from '../simulation/driverSchedule';
-import {advanceTaxi,type Taxi,type DriverRecord,type RoadGraph} from '../simulation/taxi';
+import {type Taxi,type DriverRecord,type RoadGraph} from '../simulation/taxi';
+import {roadAlignedPosition,alignedTaxi,positionOnTravelledRoute,sameDirectedRoute,staleMotion} from './vehicleMotion';
 import {vehicleActivity} from '../simulation/vehicleActivity';
 import {liveJobMeter} from '../simulation/liveJobMeter';
 import {deliveryPosition} from '../dealership';
@@ -79,56 +80,6 @@ function deliveryHeading(path: [number,number][], started: number, until: number
  const north=b[1]-a[1];
  const bearing=Math.atan2(east,north)*180/Math.PI;
  return bearing-90;
-}
-// Render on the exact road segment used by the movement/discovery integrator.
-function roadAlignedPosition(t:Taxi):[number,number]{
- if(t.path.length<2||t.status==='IDLE'||t.status==='PAUSED'||t.status==='REFUELLING'||t.status==='SERVICING')return t.position;
- const leg=Math.max(0,Math.min(t.path.length-2,t.leg));
- const a=t.path[leg],b=t.path[leg+1];
- if(!a||!b)return t.position;
- const dx=(b[0]-a[0])*111320*Math.cos((a[1]+b[1])*Math.PI/360);
- const dy=(b[1]-a[1])*111320;
- const length=Math.hypot(dx,dy);
- const fraction=length>0?Math.max(0,Math.min(1,t.distanceIntoLeg/length)):1;
- return [a[0]+(b[0]-a[0])*fraction,a[1]+(b[1]-a[1])*fraction];
-}
-function alignedTaxi(t:Taxi):Taxi{
- const position=roadAlignedPosition(t);
- return position===t.position?t:{...t,position};
-}
-// Interpolate the distance travelled along the actual OSM route, not the
-// straight chord between simulation snapshots (which cuts across corners).
-function positionOnTravelledRoute(from:Taxi,to:Taxi,fraction:number):[number,number]{
- const start=from.position,end=to.position;
- if(fraction<=0)return start;
- if(fraction>=1)return end;
- if(from.path.length<2||to.path.length<2||from.path!==to.path && (from.edgeIds.length>to.edgeIds.length||!from.edgeIds.every((id,i)=>id===to.edgeIds[i]))){
-  return end;
- }
- const path=to.path;
- // On a mission transition, the old and new routes differ: don't attempt
- // to traverse unrelated geometry.
- if(from.leg>to.leg||from.leg>=path.length-1||to.leg>=path.length)return end;
- const points:[number,number][]=[start];
- for(let leg=from.leg;leg<to.leg&&leg<path.length-1;leg++)points.push(path[leg+1]);
- points.push(end);
- const distances:number[]=[];let total=0;
- for(let i=1;i<points.length;i++){
-  const a=points[i-1],b=points[i];
-  const dx=(b[0]-a[0])*111320*Math.cos((a[1]+b[1])*Math.PI/360);
-  const dy=(b[1]-a[1])*111320;
-  const length=Math.hypot(dx,dy);distances.push(length);total+=length;
- }
- if(total<0.001)return end;
- let remaining=total*fraction;
- for(let i=0;i<distances.length;i++){
-  if(remaining<=distances[i]||i===distances.length-1){
-   const t=distances[i]>0?Math.min(1,remaining/distances[i]):1;
-   return [points[i][0]+(points[i+1][0]-points[i][0])*t,points[i][1]+(points[i+1][1]-points[i][1])*t];
-  }
-  remaining-=distances[i];
- }
- return end;
 }
 // Spatial grid for map rendering only. Routing continues to use the complete graph.
 const ROAD_GRID_DEGREES=0.05;
@@ -563,8 +514,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
 
  // Render one simulation tick behind the authoritative state. This avoids running
  // the road integrator on every animation frame and prevents one-second jumps.
- const graphRef=useRef(graph);graphRef.current=graph;
- const taxiSnapshots=useRef(new Map<string,{from:Taxi;to:Taxi;forecast:Taxi;at:number}>());
+ const taxiSnapshots=useRef(new Map<string,{from:Taxi;to:Taxi;at:number}>());
  const taxiHeadingState=useRef(new Map<string,{angle:number;position:[number,number];at:number}>());
  // Render-only state. Simulation position, job status and saved coordinates are untouched.
  const renderedPosition=useRef(new Map<string,[number,number]>());
@@ -583,7 +533,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
   const renderTaxi=alignedTaxi(taxi);
   const previous=taxiSnapshots.current.get(taxi.id);
   // React may supply new Taxi objects with unchanged render-relevant state.
-  // Preserve the animation clock and forecast in that case.
+  // Preserve the animation clock for unchanged confirmed state.
   const sameMotion=!!previous&&previous.to.position[0]===renderTaxi.position[0]&&previous.to.position[1]===renderTaxi.position[1]&&previous.to.status===taxi.status&&previous.to.path===renderTaxi.path&&previous.to.edgeIds===taxi.edgeIds&&previous.to.leg===taxi.leg&&previous.to.distanceIntoLeg===taxi.distanceIntoLeg&&previous.to.speedKph===taxi.speedKph;
   if(sameMotion){unchanged++;}else{changed++;}
   const existingElement=taxiMarkers.current.get(taxi.id)?.getElement();
@@ -594,19 +544,12 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
   if(activityElement&&activityElement.dataset.activity!==activity.label){
    activityElement.textContent=activity.icon;activityElement.dataset.activity=activity.label;activityElement.title=activity.label;
   }
-  if(!sameMotion){
-   const predicted=graphRef.current&&taxi.status!=='IDLE'?alignedTaxi(advanceTaxi(renderTaxi,graphRef.current,0.65,gameClock?.epochMs??Date.now()).taxi):renderTaxi;
-   // Do not extrapolate across a route transition to a disconnected location.
-   const forecast=predicted.path===renderTaxi.path&&predicted.edgeIds===renderTaxi.edgeIds&&predicted.leg>=renderTaxi.leg?predicted:renderTaxi;
-   // Preserve the last rendered position across simulation ticks to avoid
-   // one-frame jumps when the simulation and animation clocks differ.
-   // Only do this on the same route; a new job must not interpolate from
-   // the old job's unrelated path.
-   const sameRoute=!!previous&&previous.to.path===taxi.path&&
-    previous.to.edgeIds===renderTaxi.edgeIds&&previous.to.leg<=renderTaxi.leg;
-   const displayed=renderedPosition.current.get(taxi.id);
-   const from=sameRoute&&displayed?{...previous!.to,position:displayed}:sameRoute?previous!.to:renderTaxi;
-   taxiSnapshots.current.set(taxi.id,{from,to:renderTaxi,forecast,at:now});
+  if(!sameMotion&&(!previous||!staleMotion(previous.to,renderTaxi))){
+   // Interpolate only between authoritative, directed simulation positions.
+   // Forecasts can overshoot a junction and cause a visible backwards jump
+   // (and incorrect 180-degree heading) when the next real tick arrives.
+   const from=previous&&sameDirectedRoute(previous.to,renderTaxi)?previous.to:renderTaxi;
+   taxiSnapshots.current.set(taxi.id,{from,to:renderTaxi,at:now});
   }if(!taxiMarkers.current.has(taxi.id)&&map.current){const el=document.createElement('div');el.className='taxi-map-marker';const img=document.createElement('img');if(taxi.kind==='explorer'){const filters:Record<string,string>={motorway:'hue-rotate(0deg)',trunk:'hue-rotate(25deg)',primary:'hue-rotate(70deg)',secondary:'hue-rotate(130deg)',tertiary:'hue-rotate(185deg)',residential:'hue-rotate(235deg)',rural:'hue-rotate(275deg)',service:'hue-rotate(310deg)',poi:'hue-rotate(160deg)',completion:'hue-rotate(90deg)'};img.style.filter=filters[taxi.explorerRole??'']??'';}img.src=`${import.meta.env.BASE_URL??'/'}assets/${taxi.kind==='recovery'?'heavy_recovery_truck.svg':taxi.kind==='explorer'?(taxi.explorerRole==='completion'?'SimpleBlueCarTopView.svg':taxi.explorerRole==='highway'?'SimpleBlueCarTopView.svg':taxi.explorerRole==='urban'?'SimpleOrangeCarTopView.svg':taxi.explorerRole==='poi'?'SimpleBlueCarTopView.svg':'SimpleBlueCarTopView.svg'):'car_topview.svg'}`;img.alt='';img.draggable=false;
    // Model-specific PNGs for Audi, Skoda and Toyota estate cars; no per-frame recolouring.
    const a6Paint=(taxi.kind??'taxi')==='taxi'?
@@ -902,13 +845,11 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
     const activity=activityMarkers.current.get(id);
     const activityElement=activity?.getElement();
     if(activityElement&&activityElement.style.opacity!==opacity)activityElement.style.opacity=opacity;
-    if(snapshot.from.position[0]===snapshot.to.position[0]&&snapshot.from.position[1]===snapshot.to.position[1]&&snapshot.to.position[0]===snapshot.forecast.position[0]&&snapshot.to.position[1]===snapshot.forecast.position[1]&&renderedPosition.current.has(id))continue;
+    if(snapshot.from.position[0]===snapshot.to.position[0]&&snapshot.from.position[1]===snapshot.to.position[1]&&renderedPosition.current.has(id))continue;
     const elapsed=Math.max(0,(now-snapshot.at)/1000);
-    // Continue a short distance along the actual road after a late simulation tick.
-    // Forecast is computed only when authoritative state changes, never per frame.
-    const position=elapsed<=1
-      ?positionOnTravelledRoute(snapshot.from,snapshot.to,Math.min(1,elapsed))
-      :positionOnTravelledRoute(snapshot.to,snapshot.forecast,Math.min(1,(elapsed-1)/0.65));
+    // Hold the final confirmed position if a tick is late. Never extrapolate
+    // through an intersection or animate backwards to correct a prediction.
+    const position=positionOnTravelledRoute(snapshot.from,snapshot.to,Math.min(1,elapsed));
     const lastRendered=renderedPosition.current.get(id);
     if(!lastRendered||Math.abs(lastRendered[0]-position[0])+Math.abs(lastRendered[1]-position[1])>1e-9){
      marker.setLngLat(position);

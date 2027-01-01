@@ -2,18 +2,19 @@
  * Pure recovery decisions. No automatic teleporting, new road discovery,
  * heavy tow trucks, or cancellation of real operational/ferry travel.
  */
-import {meters,type Point,type RoadGraph,type Taxi} from './taxi';
+import {forbiddenUTurn} from './roadTurnRules';
+import {meters,vehicleRoadApproach,type Point,type RoadGraph,type Taxi} from './taxi';
 
 type ActiveExplorer=Pick<Taxi,'kind'|'status'|'position'|'path'|'edgeIds'|'leg'|
  'distanceIntoLeg'|'scoutingRuns'|'deliveryUntil'|'refillRequested'|
  'refillDestination'|'serviceDestination'|'serviceUntil'|'refillUntil'|
  'recoveryPending'|'ferryTrip'|'shiftParked'|'restStopId'|
- 'explorerRole'|'discoveryEdgeIds'|'escapeTransitEdgeIds'>;
+ 'explorerRole'|'discoveryEdgeIds'|'escapeTransitEdgeIds'|'lastRoadFrom'|'lastRoadTo'|'lastRoadId'>;
 export type ExplorerRouteHealth=
  {state:'valid';reason:'connected-directed-route'}|
  {state:'waiting-for-tiles';reason:'saved-route-tiles-loading'|'discovery-state-loading';edgeId:string}|
  {state:'invalid';reason:'route-shape'|'invalid-road-permission'|
-  'one-way-or-layer-disconnected';edgeId?:string;leg?:number};
+  'one-way-or-layer-disconnected'|'illegal-u-turn';edgeId?:string;leg?:number};
 
 export type ExplorerProgressWatch={
  position:Point;leg:number;distanceIntoLeg:number;scoutingRuns:number;
@@ -90,7 +91,8 @@ export function evaluateExplorerRoute(
  // Multiple legal orientations can match a very short OSM segment within
  // the coordinate tolerance. Preserve possible REAL node IDs until the next
  // leg disambiguates them; never connect geometrically overlapping levels.
- let possibleTargets:Set<string>|null=null;
+ let possibleApproaches:Array<{from:string;to:string}>|null=null;
+ const initialApproach=vehicleRoadApproach(graph,vehicle);
  for(let i=vehicle.leg;i<vehicle.edgeIds.length;i++){
   const id=vehicle.edgeIds[i];
   if(!knownRoadIds.has(id)||!roadEndpoints.has(id))
@@ -121,7 +123,8 @@ export function evaluateExplorerRoute(
   // both forward and backward geometry can match the same path. Picking
   // "forward" unconditionally corrupts valid reversed routes on the next
   // leg, even though the graph contains a legal directed path.
-  const nextTargets=new Set<string>();
+  const nextApproaches:Array<{from:string;to:string}>=[];
+  let illegalTurn=false;
   const candidates:[boolean,string,string][]=[
    [forward,endpoints[0],endpoints[1]],
    [backward,endpoints[1],endpoints[0]],
@@ -141,12 +144,18 @@ export function evaluateExplorerRoute(
    if(midBackward)candidates.push([true,endpoints[1],endpoints[0]]);
   }
   for(const [valid,from,to] of candidates){
-   if(valid&&(possibleTargets===null||possibleTargets.has(from)))
-    nextTargets.add(to);
+   if(!valid)continue;
+   if(possibleApproaches!==null){
+    const matching=possibleApproaches.filter(a=>a.to===from);
+    if(!matching.length)continue;
+    if(matching.every(a=>forbiddenUTurn(graph,a.from,from,to,undefined,false))){illegalTurn=true;continue;}
+   }else if(initialApproach&&initialApproach.toNode===from&&vehicle.distanceIntoLeg<=.01&&
+    forbiddenUTurn(graph,initialApproach.fromNode,from,to,undefined,false)){illegalTurn=true;continue;}
+   if(!nextApproaches.some(a=>a.from===from&&a.to===to))nextApproaches.push({from,to});
   }
-  if(!nextTargets.size)
-   return {state:'invalid',reason:'one-way-or-layer-disconnected',edgeId:id,leg:i};
-  possibleTargets=nextTargets;
+  if(!nextApproaches.length)
+   return {state:'invalid',reason:illegalTurn?'illegal-u-turn':'one-way-or-layer-disconnected',edgeId:id,leg:i};
+  possibleApproaches=nextApproaches;
  }
  return {state:'valid',reason:'connected-directed-route'};
 }
