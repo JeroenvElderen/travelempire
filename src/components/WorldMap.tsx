@@ -14,6 +14,7 @@ import {PUBLIC_PASSENGER_FERRY_EPOCH_MS} from '../maritime/ferryService';
 import type {FerryConnectionResult} from '../maritime/roadConnections';
 import maplibregl from 'maplibre-gl';
 import {diffVisibleRoads,withRoadFeatureId,intersectRoadIds,addedRoadIds,type RoadFeature} from './purpleRoadDiff';
+import {ROAD_DISCOVERY_COLORS,undiscoveredRoads,visibleUndiscoveredRoadLimit} from './roadDiscoveryColors';
 import {buildParkedCars,parkedCarSprites,type ParkingRoad} from './parkedCars';
 import {syncRoadLevelsDebug,removeRoadLevelsDebug,ROAD_LEVEL_DEBUG_LAYER_IDS,type DebugRoad} from './roadLevelsDebug';
 import MobilityMapLayer from './MobilityMapLayer';
@@ -347,6 +348,10 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
  const [showMobilityExploration,setShowMobilityExploration]=useState(false);
  const [showSuppliers,setShowSuppliers]=useState(()=>{try{return localStorage.getItem('travelempire.map.suppliers')!=='off'}catch{return true}});
  useEffect(()=>{try{localStorage.setItem('travelempire.map.suppliers',showSuppliers?'on':'off')}catch{}},[showSuppliers]);
+ const [showUndiscoveredRoads,setShowUndiscoveredRoads]=useState(()=>{
+  try{return localStorage.getItem('travelempire.map.undiscovered-roads')!=='off';}catch{return true;}
+ });
+ useEffect(()=>{try{localStorage.setItem('travelempire.map.undiscovered-roads',showUndiscoveredRoads?'on':'off');}catch{/* optional preference */}},[showUndiscoveredRoads]);
  const [showTrafficOverlay,setShowTrafficOverlay]=useState(()=>{
   try{return localStorage.getItem('travelempire.map.traffic-layer')==='on';}catch{return false;}
  });
@@ -979,8 +984,11 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
  const purpleSentFeatures=useRef<Map<string,RoadFeature>>(new Map());
  const purpleSentSource=useRef<maplibregl.GeoJSONSource|null>(null);
  const visibleRoadIndex=useRef<Map<string,RoadFeature>>(new Map());
- // Retain only the spatial index reference and viewport for live blue-road
- // updates. Do not pre-create red GeoJSON features for undiscovered roads.
+ // Capped viewport-only preview geometry; discoveries stay independent of this cap.
+ const visibleBaseRoads=useRef<Map<string,RoadFeature>>(new Map());
+ const redSentFeatures=useRef<Map<string,RoadFeature>>(new Map());
+ const redSentSource=useRef<maplibregl.GeoJSONSource|null>(null);
+ // Retain the spatial index reference and viewport for live discoveries.
  const currentRoadSpatialRef=useRef<RoadSpatialIndex|null>(null);
  const currentRoadBoundsRef=useRef<{west:number;east:number;south:number;north:number}|null>(null);
  const lastPurpleSourceUpdate=useRef(0);
@@ -991,9 +999,33 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
  const viewportSourceSignature=useRef('');
  const viewportGraphRef=useRef<typeof graph>(null);
  const purpleSourceId='explored-road-network-source';
+ const redSourceId='active-road-network';
+ const syncUndiscoveredSource=()=>{
+  const instance=map.current;
+  if(!instance)return;
+  const source=instance.getSource(redSourceId) as maplibregl.GeoJSONSource|undefined;
+  if(!source)return;
+  if(redSentSource.current!==source){redSentSource.current=source;redSentFeatures.current=new Map();}
+  // Read the latest discovery IDs every time; an explorer can finish a road while a viewport scan is running.
+  const current=undiscoveredRoads(visibleBaseRoads.current,currentExploredRoads.current);
+  const previous=redSentFeatures.current;
+  const diff=diffVisibleRoads(previous,current);
+  if(!diff.add.length&&!diff.remove.length)return;
+  try{
+   if(typeof source.updateData!=='function'||diff.add.length+diff.remove.length>Math.max(3000,previous.size*.85))
+    source.setData({type:'FeatureCollection',features:[...current.values()]});
+   else source.updateData(diff);
+   redSentFeatures.current=current;
+  }catch(error){
+   diagnostic('map:undiscovered-source-error',String(error));
+   try{source.setData({type:'FeatureCollection',features:[...current.values()]});redSentFeatures.current=current;}
+   catch(recoveryError){diagnostic('map:undiscovered-recovery-error',String(recoveryError));redSentSource.current=null;redSentFeatures.current.clear();}
+  }
+ };
  const syncPurpleSource=()=>{
   const instance=map.current;
-  if(!instance||!instance.isStyleLoaded())return;
+  if(!instance)return;
+  // An existing GeoJSON source can accept discoveries while its tiles are processing.
   const source=instance.getSource(purpleSourceId) as maplibregl.GeoJSONSource|undefined;
   if(!source)return;
   // A style reload replaces its GeoJSON source even when its name is unchanged.
@@ -1056,9 +1088,10 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
   setRoadStatus(`${current.size.toLocaleString()} visible discovered roads`);
  };
  const refreshPurpleRoads=()=>{
-  if(flushedPurpleRevision.current===purpleRevision.current&&
-   purpleSentSource.current===map.current?.getSource(purpleSourceId))return;
-  syncPurpleSource();
+  if(flushedPurpleRevision.current!==purpleRevision.current||
+   purpleSentSource.current!==map.current?.getSource(purpleSourceId))syncPurpleSource();
+  // Keep the red layer in step with blue additions and removals, without rescanning the graph.
+  syncUndiscoveredSource();
  };
  useEffect(()=>{
   const previous=currentExploredRoads.current;
@@ -1112,6 +1145,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
   if(!instance)return;
   let cancelled=false;
   let scanRevision=0;
+  let scanComplete=true;
   let scanTimer:ReturnType<typeof setTimeout>|undefined;
   const sourceId='active-road-network';
   const purpleSourceId='explored-road-network-source';
@@ -1133,6 +1167,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    if(instance.getSource(purpleSourceId))instance.removeSource(purpleSourceId);
    purpleSentSource.current=null;purpleSentFeatures.current.clear();flushedPurpleRevision.current=-1;
    if(instance.getSource(sourceId))instance.removeSource(sourceId);
+   redSentSource.current=null;redSentFeatures.current.clear();visibleBaseRoads.current.clear();visibleExploredFeatures.current.clear();
    visibleRoadIndex.current.clear();currentRoadSpatialRef.current=null;currentRoadBoundsRef.current=null;visibleTunnelIds.current.clear();viewportSourceSignature.current='';
   };
   const update=()=>{
@@ -1140,12 +1175,14 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    if(!graph){remove();setRoadStatus('Waiting for geographic road tiles');return;}
    const bounds=instance.getBounds();
    const west=bounds.getWest(),east=bounds.getEast(),south=bounds.getSouth(),north=bounds.getNorth();
-   // No viewport-only tile requests: the base map supplies visible roads,
-   // and simulation loaders independently fetch Explorer-relevant tiles.
+   // Only existing graph roads are coloured. Panning the map must not trigger nationwide road downloads.
    // Ignore duplicate moveend notifications when neither bounds nor sources changed.
    // Source existence is checked to support map-style reloads.
-   const signature=[west,east,south,north].map(v=>v.toFixed(5)).join(':')+'|'+roadGraphVersion+'|levels='+showRoadLevelsDebug;
-   if(signature===viewportSourceSignature.current&&viewportGraphRef.current===graph&&instance.getSource(purpleSourceId))return;
+   const signature=[west,east,south,north].map(v=>v.toFixed(5)).join(':')+'|zoom='+instance.getZoom().toFixed(2)+'|'+roadGraphVersion+'|levels='+showRoadLevelsDebug+'|red='+showUndiscoveredRoads;
+   if(signature===viewportSourceSignature.current&&viewportGraphRef.current===graph&&instance.getSource(purpleSourceId)&&instance.getSource(sourceId)){
+    if(scanComplete)refreshPurpleRoads();
+    return;
+   }
    // Duplicate moveend/zoomend events must not cancel the active scan.
    if(scanTimer!==undefined)clearTimeout(scanTimer);
    ++scanRevision;
@@ -1155,12 +1192,15 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    const geometryStarted=performance.now();
    diagnostic('map:scan-start',`nodes=${graph.nodeKeys.length} graphChanged=${graphChanged} zoom=${instance.getZoom().toFixed(1)} explored=${currentExploredRoads.current.size}`);
    const exploredFeatures:RoadFeature[]=[];
+   const baseRoads=new Map<string,RoadFeature>();
+   const baseLimit=visibleUndiscoveredRoadLimit(instance.getZoom(),/iPhone|iPad|iPod/i.test(navigator.userAgent),showUndiscoveredRoads);
+   scanComplete=false;
    const parkingRoads:ParkingRoad[]=[];
    const scannedTunnels=new Set<string>();
    const debugRoads:IndexedRoad[]=[];
    const showParkedCars=instance.getZoom()>=16.8;
    const seen=new Set<string>();
-   // Undiscovered roads remain in the graph, not a map GeoJSON source.
+   // Cap ordinary geometry while always scanning all visible discoveries.
    const scanId=++scanRevision;
    const spatial=indexRoadGraph(graph,roadGraphVersion);
    currentRoadSpatialRef.current=spatial;
@@ -1186,9 +1226,11 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
      if(showRoadLevelsDebug&&debugRoads.length<6000)debugRoads.push(road);
      if(showParkedCars&&road.highway==='service'&&parkingRoads.length<2500)
       parkingRoads.push(road);
-     if(!explored)continue;
+     const addBase=baseRoads.size<baseLimit;
+     if(!explored&&!addBase)continue;
      const feature:RoadFeature=withRoadFeatureId({type:'Feature',properties:{roadId:id,fromNode:road.aNode,toNode:road.bNode,forward:road.forward,reverse:road.reverse,tunnel:road.tunnel===true,bridge:road.bridge===true,layer:road.layer??0,level:road.level??null},geometry:{type:'LineString',coordinates:[a,b]}});
-     exploredFeatures.push(feature);
+     if(addBase)baseRoads.set(id,feature);
+     if(explored)exploredFeatures.push(feature);
     }
     if(!done){scanTimer=window.setTimeout(scan,0);return;}
     startupTrace('Visible road scan complete','nodes='+examined+' purple='+exploredFeatures.length+' elapsed='+Math.round(performance.now()-geometryStarted)+'ms');
@@ -1198,7 +1240,8 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
     if(cancelled||scanId!==scanRevision)return;
    // Reconcile discovery against the latest state, not the snapshot captured at scan start.
    // Otherwise newly explored roads can vanish when an older asynchronous scan finishes.
-   const index=new Map(exploredFeatures.map(f=>[String(f.properties?.roadId??''),f] as const));
+   const index=new Map(baseRoads);
+   for(const feature of exploredFeatures)index.set(String(feature.properties?.roadId??''),feature);
    const latestExplored=currentExploredRoads.current;
    const purpleById=new Map<string,RoadFeature>();
    // The saved discovery IDs, not the ordinary viewport scan, determine
@@ -1235,18 +1278,26 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
     diagnostic('map:road-levels',`roads=${stats.roads} tunnels=${stats.tunnels} bridges=${stats.bridges} oneWays=${stats.oneWays} transitions=${stats.transitions} noExit=${stats.noExit}`);
    }else removeRoadLevelsDebug(instance);
    visibleRoadIndex.current=index;
+   visibleBaseRoads.current=baseRoads;
    visibleExploredFeatures.current=purpleById;
    // Build a new empty updateable source only on first use or style reload.
    // Existing sources receive only added/removed/changed visible features.
-   // Remove the legacy red overlay, if present after hot reload.
-   if(instance.getLayer(sourceId))instance.removeLayer(sourceId);
-   if(instance.getLayer(tunnelLayerId))instance.removeLayer(tunnelLayerId);
-   if(instance.getSource(sourceId))instance.removeSource(sourceId);
+   if(!instance.getSource(sourceId))instance.addSource(sourceId,{
+    type:'geojson',data:{type:'FeatureCollection',features:[]}});
    if(!instance.getSource(purpleSourceId))instance.addSource(purpleSourceId,{
     type:'geojson',data:{type:'FeatureCollection',features:[]}});
    syncPurpleSource();
+   syncUndiscoveredSource();
+   // Original muted red roads and royal blue discoveries are separate sources.
+   if(!instance.getLayer(sourceId))instance.addLayer({id:sourceId,type:'line',source:sourceId,minzoom:9,
+    filter:['!=',['get','tunnel'],true],layout:{'line-cap':'round','line-join':'round'},
+    paint:{'line-color':ROAD_DISCOVERY_COLORS.undiscovered,'line-width':['interpolate',['linear'],['zoom'],9,0.65,13,1.3,17,2.1],'line-opacity':0.72}});
+   if(!instance.getLayer(tunnelLayerId))instance.addLayer({id:tunnelLayerId,type:'line',source:sourceId,minzoom:9,
+    filter:['==',['get','tunnel'],true],layout:{'line-cap':'round','line-join':'round'},
+    paint:{'line-color':ROAD_DISCOVERY_COLORS.undiscovered,'line-dasharray':[2,3],
+     'line-width':['interpolate',['linear'],['zoom'],10,0.9,17,2.2],'line-opacity':0.62}});
    startupTrace('Visible road sources ready','purple='+purpleById.size+' elapsed='+Math.round(performance.now()-geometryStarted)+'ms');
-   if(!instance.getLayer(exploredLayerId))instance.addLayer({id:exploredLayerId,type:'line',source:purpleSourceId,layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#2563EB','line-width':['interpolate',['linear'],['zoom'],8,0.95,13,1.75,17,2.75],'line-opacity':1}});
+   if(!instance.getLayer(exploredLayerId))instance.addLayer({id:exploredLayerId,type:'line',source:purpleSourceId,layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':ROAD_DISCOVERY_COLORS.discovered,'line-width':['interpolate',['linear'],['zoom'],8,0.95,13,1.75,17,2.75],'line-opacity':1}});
    // Ground and elevated roads remain solid; tunnels are drawn dashed.
    // OSM 'layer' is relative stacking, not an underground flag on its own.
    if(instance.getLayer(exploredLayerId))instance.setFilter(exploredLayerId,['!=',['get','tunnel'],true]);
@@ -1254,7 +1305,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
     id:exploredTunnelLayerId,type:'line',source:purpleSourceId,
     filter:['==',['get','tunnel'],true],
     layout:{'line-cap':'round','line-join':'round'},
-    paint:{'line-color':'#2563EB','line-dasharray':[2,2],
+    paint:{'line-color':ROAD_DISCOVERY_COLORS.discovered,'line-dasharray':[2,2],
      'line-width':['interpolate',['linear'],['zoom'],10,1.4,17,3.2],
      'line-opacity':0.95}
    });
@@ -1262,12 +1313,14 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
     id:elevatedLayerId,type:'line',source:purpleSourceId,
     filter:['all',['!=',['get','tunnel'],true],['==',['get','bridge'],true]],
     layout:{'line-cap':'round','line-join':'round'},
-    paint:{'line-color':'#2563EB',
+    paint:{'line-color':ROAD_DISCOVERY_COLORS.discovered,
      'line-width':['interpolate',['linear'],['zoom'],10,1.5,17,4.2],
      'line-opacity':0.85}
    });
    // Draw bridges and tunnel traces above the flat roads, but preserve
    // vehicle markers as independent overlays.
+   if(instance.getLayer(sourceId))instance.moveLayer(sourceId);
+   if(instance.getLayer(tunnelLayerId))instance.moveLayer(tunnelLayerId);
    if(instance.getLayer(elevatedLayerId))instance.moveLayer(elevatedLayerId);
    if(instance.getLayer(exploredTunnelLayerId))instance.moveLayer(exploredTunnelLayerId);
    // Style changes and other overlays can insert layers above discovered roads.
@@ -1304,6 +1357,7 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    });
    diagnostic('map:parked-cars',`cars=${parked.length} candidateAisles=${parkingRoads.length} zoom=${instance.getZoom().toFixed(1)}`);
    setRoadStatus(`${purpleById.size.toLocaleString()} visible discovered roads · ${graph.nodeKeys.length.toLocaleString()} loaded road nodes`);
+   scanComplete=true;
    instance.triggerRepaint();
    };
    scanTimer=window.setTimeout(scan,0);
@@ -1312,9 +1366,11 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
   instance.on('moveend',update);
   instance.on('zoomend',update);
   instance.on('style.load',update);
+  // A style/road update deferred while MapLibre was busy is reconciled on idle.
+  instance.on('idle',update);
   if(instance.isStyleLoaded())update();
-  return()=>{cancelled=true;++scanRevision;if(scanTimer!==undefined)clearTimeout(scanTimer);if(refreshRoadLines.current===update)refreshRoadLines.current=null;instance.off('moveend',update);instance.off('zoomend',update);instance.off('style.load',update);};
- },[graph,roadGraphVersion,ready,basemap,showRoadLevelsDebug]);
+  return()=>{cancelled=true;++scanRevision;if(!scanComplete)viewportSourceSignature.current='';if(scanTimer!==undefined)clearTimeout(scanTimer);if(refreshRoadLines.current===update)refreshRoadLines.current=null;instance.off('moveend',update);instance.off('zoomend',update);instance.off('style.load',update);instance.off('idle',update);};
+ },[graph,roadGraphVersion,ready,basemap,showRoadLevelsDebug,showUndiscoveredRoads]);
 
  // Ferries are vessels, not roads. Show an actual boat for every ticketed
  // crossing, even when the player has not bought that route (public ferry).
@@ -1439,5 +1495,5 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
    <div>Visible purple roads: {perfSnapshot.visibleExplored}</div>
   </div>}
  </div><div className="map-canvas" ref={container} role="application" aria-label="Interactive world street map"/><WorldEventsController companyId={companyId} gameClock={gameClock} graph={graph} roads={()=>visibleExploredFeatures.current} discovered={()=>currentExploredRoads.current} center={()=>{const c=map.current?.getCenter();return c?[c.lng,c.lat]:headquarters?[headquarters.lng,headquarters.lat]:[23.7275,37.9838]}} onStatus={setWorldStatus} onTrafficChange={incidents=>{setTrafficIncidents(incidents);setTrafficIncidentRevision(v=>v+1);onTrafficIncidentsChange?.(incidents);}}/><TrafficMapLayer map={ready?map.current:null} enabled={showTrafficOverlay} graph={graph} visibleRoads={()=>visibleExploredFeatures.current} roadRevision={trafficRoadRevision} gameBucket={trafficGameBucket} gameTime={trafficGameAt} incidentRevision={trafficIncidentRevision} showRoadLevelsDebug={showRoadLevelsDebug}/><ConstructionFreightLayer map={ready?map.current:null} shipments={constructionFreight} gameClock={gameClock}/><GeneratedSupplierLayer map={ready?map.current:null} suppliers={collectorSuppliers} enabled={showSuppliers} now={gameClock?.epochMs??0}/><ResourceCollectorLayer map={ready?map.current:null} vehicles={collectorFleet} gameClock={gameClock}/>{trackedCargo&&ready&&<div className="te-cargo-follow" role="status" style={{position:'absolute',right:12,top:'calc(76px + env(safe-area-inset-top))',zIndex:41,maxWidth:'min(320px,calc(100vw - 24px))',display:'flex',alignItems:'center',gap:9,padding:'11px 12px',background:'rgba(14,29,47,.94)',border:'1px solid rgba(101,203,211,.5)',borderRadius:12,color:'#f3f9ff',boxShadow:'0 5px 18px #0006'}}><div style={{minWidth:0,flex:1}}><strong style={{display:'block',fontSize:12}}>Tracking construction cargo</strong><span style={{fontSize:11,color:'#bfdaea'}}>{trackedCargoLabel}</span></div><button type="button" onClick={()=>setTrackedCargo(null)} style={{background:'#304258',border:'1px solid #658197',borderRadius:7,color:'#fff',padding:'8px 10px',fontSize:11}}>Stop</button></div>}<MobilityMapLayer map={ready?map.current:null} enabled={showMobilityExploration}
-  companyId={companyId} ferryNetwork={ferryNetwork} unlockedHarbourIds={unlockedHarbourIds}/><div className="te-offscreen-layer" ref={offscreenLayer} aria-label="Off-screen map locations"/>{showTrafficOverlay&&!selectorOpen&&<div className="te-traffic-map-key" role="status" aria-label="Traffic colour legend"><strong>Traffic</strong><div className="te-traffic-map-key-row">{trafficLegendBands.map(band=><span key={band} title={ROAD_TRAFFIC_LABELS[band]}><i style={{background:ROAD_TRAFFIC_COLORS[band]}}/><span>{band==='clear'?'Free':band==='moderate'?'Slow':band==='heavy'?'Heavy':'Severe'}</span></span>)}</div></div>}<div className="map-layer-control">{selectorOpen&&<div id="map-layer-options" className="map-layer-options" role="group" aria-label="Map appearance"><button type="button" className={basemap==='standard'?'active':''} aria-pressed={basemap==='standard'} onClick={()=>selectBasemap('standard')}><MapIcon size={17}/> Daylight Atlas · Light Streets</button><button type="button" className={basemap==='satellite'?'active':''} aria-pressed={basemap==='satellite'} onClick={()=>selectBasemap('satellite')} disabled={!key}><Satellite size={17}/> Satellite</button><div className="map-layer-note"><div>{exploredEdgeIds.length.toLocaleString()} roads discovered</div><div>{stationStatus}</div><div>{restStatus}</div><div>Only invested properties and destinations in use are shown; all facilities remain available for routing.</div><div className="te-world-event-summary" aria-label="Living world activity" style={{borderTop:'1px solid #ffffff22',paddingTop:9,marginTop:7,display:'grid',gap:5}}><strong>World activity</strong><div>Weather: {worldStatus?({clear:'Clear',rain:'Rain',storm:'Thunderstorm',wind:'Windy',snow:'Snow / ice'}[worldStatus.weather]):'Loading'}</div><div>Active incidents: {worldStatus?.incidents.length??0}</div><div>Traffic near map centre: <strong>{trafficLevel(40,gameClock?.epochMs??Date.now(),trafficCentre)}</strong></div><div>Regional congestion and incident delays; no civilian vehicles</div>{worldStatus?.incidents.map(incident=><div key={incident.id} style={{padding:'6px 8px',border:'1px solid #ffffff20',borderRadius:8}}><strong>{incident.kind==='medical'?'Medical emergency':incident.kind==='roadworks'?'Roadworks / road closure':'Road collision'}</strong><div>{incident.status==='responding'?'Emergency response en route':incident.status==='on-scene'?'On scene':'Clearing'}{incident.responders.length?' · '+incident.responders.map(r=>r==='police'?'Police':'Ambulance').join(' + '):''}</div></div>)}<small>Events and responders run in the simulation only, without map markers or overlays.</small></div><label className="territory-toggle"><input type="checkbox" checked={showSuppliers} onChange={e=>setShowSuppliers(e.target.checked)}/> Show resource suppliers (zoom in)</label><label className="territory-toggle"><input type="checkbox" checked={showTrafficOverlay} onChange={e=>setShowTrafficOverlay(e.target.checked)}/> <strong>Show live traffic</strong> (simulated)</label>{showTrafficOverlay&&<div className="te-traffic-layer-legend" aria-label="Traffic layer colours">{trafficLegendBands.map(band=><span key={band}><i style={{background:ROAD_TRAFFIC_COLORS[band]}}/>{ROAD_TRAFFIC_LABELS[band]}</span>)}<small>Colours only the visible, discovered roads; updates with game time and incidents. No civilian cars are shown. Zoom in to street level.</small></div>}<label className="territory-toggle"><input type="checkbox" checked={showMobilityExploration} onChange={e=>setShowMobilityExploration(e.target.checked)}/> 🚶 🚴 Show walking &amp; cycling explorers (automatic)</label><label className="territory-toggle"><input type="checkbox" checked={showRoadLevelsDebug} onChange={e=>setShowRoadLevelsDebug(e.target.checked)}/> Road levels &amp; connectivity (diagnostic)</label>{showRoadLevelsDebug&&<div className="te-road-level-legend"><div><span style={{color:'#b660ff'}}>━━</span> Purple dashed: tunnel</div><div><span style={{color:'#ffb249'}}>━━</span> Amber: bridge</div><div><span style={{color:'#e85ad6'}}>┄┄</span> Pink dashed: lower layer</div><div><span style={{color:'#91a1ad'}}>━━</span> Grey: surface</div><div><span style={{color:'#00e0ff'}}>➜</span> Cyan arrows: one-way travel</div><div><span style={{color:'#4dffad'}}>●</span> Green dot: real shared-node level transition</div><div><span style={{color:'#ff465f'}}>●</span> Red dot: no loaded outgoing road</div><div>{roadLevelsStats}</div><div>Shows only loaded OSM graph roads. A crossing is connected only if the same real node ID is shared; a red dot may disappear when adjacent tiles load. Tap a coloured road to inspect its OSM IDs.</div></div>}<label className="territory-toggle"><input type="checkbox" checked={showUndergroundVehicles} onChange={e=>setShowUndergroundVehicles(e.target.checked)}/> Show vehicles inside tunnels (ghosted)</label><div>{roadStatus}</div><div>{showTrafficOverlay?'Traffic colours indicate congestion on discovered roads. Blue roads return when traffic is hidden.':'Blue = discovered roads.'} Undiscovered roads are not rendered. Discovered tunnels are dashed; discovered roads unlock passenger jobs.</div></div></div>}</div>{!styleFor('standard')&&<div className="map-error" role="alert">Set VITE_MAPTILER_KEY in .env.local and restart the server.</div>}{error&&<div className="map-error" role="alert">{error}</div>}{lookingUp&&<div className="map-loading" role="status">Identifying selected location…</div>}{!ready&&styleFor('standard')&&<div className="map-loading" role="status">Loading world map…</div>}</div>;
+  companyId={companyId} ferryNetwork={ferryNetwork} unlockedHarbourIds={unlockedHarbourIds}/><div className="te-offscreen-layer" ref={offscreenLayer} aria-label="Off-screen map locations"/>{showTrafficOverlay&&!selectorOpen&&<div className="te-traffic-map-key" role="status" aria-label="Traffic colour legend"><strong>Traffic</strong><div className="te-traffic-map-key-row">{trafficLegendBands.map(band=><span key={band} title={ROAD_TRAFFIC_LABELS[band]}><i style={{background:ROAD_TRAFFIC_COLORS[band]}}/><span>{band==='clear'?'Free':band==='moderate'?'Slow':band==='heavy'?'Heavy':'Severe'}</span></span>)}</div></div>}<div className="map-layer-control">{selectorOpen&&<div id="map-layer-options" className="map-layer-options" role="group" aria-label="Map appearance"><button type="button" className={basemap==='standard'?'active':''} aria-pressed={basemap==='standard'} onClick={()=>selectBasemap('standard')}><MapIcon size={17}/> Daylight Atlas · Light Streets</button><button type="button" className={basemap==='satellite'?'active':''} aria-pressed={basemap==='satellite'} onClick={()=>selectBasemap('satellite')} disabled={!key}><Satellite size={17}/> Satellite</button><div className="map-layer-note"><div>{exploredEdgeIds.length.toLocaleString()} roads discovered</div><div>{stationStatus}</div><div>{restStatus}</div><div>Only invested properties and destinations in use are shown; all facilities remain available for routing.</div><div className="te-world-event-summary" aria-label="Living world activity" style={{borderTop:'1px solid #ffffff22',paddingTop:9,marginTop:7,display:'grid',gap:5}}><strong>World activity</strong><div>Weather: {worldStatus?({clear:'Clear',rain:'Rain',storm:'Thunderstorm',wind:'Windy',snow:'Snow / ice'}[worldStatus.weather]):'Loading'}</div><div>Active incidents: {worldStatus?.incidents.length??0}</div><div>Traffic near map centre: <strong>{trafficLevel(40,gameClock?.epochMs??Date.now(),trafficCentre)}</strong></div><div>Regional congestion and incident delays; no civilian vehicles</div>{worldStatus?.incidents.map(incident=><div key={incident.id} style={{padding:'6px 8px',border:'1px solid #ffffff20',borderRadius:8}}><strong>{incident.kind==='medical'?'Medical emergency':incident.kind==='roadworks'?'Roadworks / road closure':'Road collision'}</strong><div>{incident.status==='responding'?'Emergency response en route':incident.status==='on-scene'?'On scene':'Clearing'}{incident.responders.length?' · '+incident.responders.map(r=>r==='police'?'Police':'Ambulance').join(' + '):''}</div></div>)}<small>Events and responders run in the simulation only, without map markers or overlays.</small></div><label className="territory-toggle"><input type="checkbox" checked={showSuppliers} onChange={e=>setShowSuppliers(e.target.checked)}/> Show resource suppliers (zoom in)</label><label className="territory-toggle"><input type="checkbox" checked={showTrafficOverlay} onChange={e=>setShowTrafficOverlay(e.target.checked)}/> <strong>Show live traffic</strong> (simulated)</label>{showTrafficOverlay&&<div className="te-traffic-layer-legend" aria-label="Traffic layer colours">{trafficLegendBands.map(band=><span key={band}><i style={{background:ROAD_TRAFFIC_COLORS[band]}}/>{ROAD_TRAFFIC_LABELS[band]}</span>)}<small>Colours only the visible, discovered roads; updates with game time and incidents. No civilian cars are shown. Zoom in to street level.</small></div>}<label className="territory-toggle"><input type="checkbox" checked={showMobilityExploration} onChange={e=>setShowMobilityExploration(e.target.checked)}/> 🚶 🚴 Show walking &amp; cycling explorers (automatic)</label><label className="territory-toggle"><input type="checkbox" checked={showRoadLevelsDebug} onChange={e=>setShowRoadLevelsDebug(e.target.checked)}/> Road levels &amp; connectivity (diagnostic)</label>{showRoadLevelsDebug&&<div className="te-road-level-legend"><div><span style={{color:'#b660ff'}}>━━</span> Purple dashed: tunnel</div><div><span style={{color:'#ffb249'}}>━━</span> Amber: bridge</div><div><span style={{color:'#e85ad6'}}>┄┄</span> Pink dashed: lower layer</div><div><span style={{color:'#91a1ad'}}>━━</span> Grey: surface</div><div><span style={{color:'#00e0ff'}}>➜</span> Cyan arrows: one-way travel</div><div><span style={{color:'#4dffad'}}>●</span> Green dot: real shared-node level transition</div><div><span style={{color:'#ff465f'}}>●</span> Red dot: no loaded outgoing road</div><div>{roadLevelsStats}</div><div>Shows only loaded OSM graph roads. A crossing is connected only if the same real node ID is shared; a red dot may disappear when adjacent tiles load. Tap a coloured road to inspect its OSM IDs.</div></div>}<label className="territory-toggle"><input type="checkbox" checked={showUndergroundVehicles} onChange={e=>setShowUndergroundVehicles(e.target.checked)}/> Show vehicles inside tunnels (ghosted)</label><div>{roadStatus}</div><label className="territory-toggle"><input type="checkbox" checked={showUndiscoveredRoads} onChange={e=>setShowUndiscoveredRoads(e.target.checked)}/> Show undiscovered roads</label><div><span style={{color:ROAD_DISCOVERY_COLORS.undiscovered}}>━━</span> Red: undiscovered loaded roads <span style={{color:ROAD_DISCOVERY_COLORS.discovered}}>━━</span> Blue: discovered roads.</div><div>{showTrafficOverlay?'Traffic colours indicate congestion on discovered roads. Blue returns when traffic is hidden. ':''}Zoom in to see undiscovered roads. Tunnels are dashed; discovered roads unlock passenger jobs.</div></div></div>}</div>{!styleFor('standard')&&<div className="map-error" role="alert">Set VITE_MAPTILER_KEY in .env.local and restart the server.</div>}{error&&<div className="map-error" role="alert">{error}</div>}{lookingUp&&<div className="map-loading" role="status">Identifying selected location…</div>}{!ready&&styleFor('standard')&&<div className="map-loading" role="status">Loading world map…</div>}</div>;
 }
