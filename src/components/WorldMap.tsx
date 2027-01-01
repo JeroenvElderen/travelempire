@@ -32,7 +32,7 @@ import {Map as MapIcon,Satellite} from 'lucide-react';
 import type {Headquarters} from '../company';
 import {driverSchedule} from '../simulation/driverSchedule';
 import {type Taxi,type DriverRecord,type RoadGraph} from '../simulation/taxi';
-import {roadAlignedPosition,alignedTaxi,positionOnTravelledRoute,sameDirectedRoute,staleMotion} from './vehicleMotion';
+import {roadAlignedPosition,alignedTaxi,positionOnTravelledRoute,sameDirectedRoute,staleMotion,acceleratedMotionFraction} from './vehicleMotion';
 import {vehicleActivity} from '../simulation/vehicleActivity';
 import {liveJobMeter} from '../simulation/liveJobMeter';
 import {deliveryPosition} from '../dealership';
@@ -849,7 +849,8 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
     const elapsed=Math.max(0,(now-snapshot.at)/1000);
     // Hold the final confirmed position if a tick is late. Never extrapolate
     // through an intersection or animate backwards to correct a prediction.
-    const position=positionOnTravelledRoute(snapshot.from,snapshot.to,Math.min(1,elapsed));
+    const fraction=acceleratedMotionFraction(snapshot.from,snapshot.to,Math.min(1,elapsed));
+    const position=positionOnTravelledRoute(snapshot.from,snapshot.to,fraction);
     const lastRendered=renderedPosition.current.get(id);
     if(!lastRendered||Math.abs(lastRendered[0]-position[0])+Math.abs(lastRendered[1]-position[1])>1e-9){
      marker.setLngLat(position);
@@ -875,9 +876,10 @@ export default function WorldMap({depots=[],companyId,purchasedFerryRouteIds=[],
       const blend=1-Math.exp(-dt/((taxi.speedKph ?? 0)>45?0.12:0.20));
       previousHeading.angle+=delta*blend;
       if(Math.abs(delta*blend)>0.05){marker.setRotation(previousHeading.angle);}
+      // Accumulate short sub-frame movements at low turning speeds.
+      previousHeading.position=position;
+      previousHeading.at=now;
      }
-     previousHeading.position=position;
-     previousHeading.at=now;
     }else{
      let initial=0;
      if(taxi.path.length>1){

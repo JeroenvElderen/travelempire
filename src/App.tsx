@@ -2021,8 +2021,8 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
      }
      routingMs+=performance.now()-routeStarted;
      const integratorStarted=performance.now();
-     const weatherSeconds=elapsedSeconds*((working.kind??'taxi')==='taxi'?weatherTaxiSpeedFactor(working.position,gameNow):1);
-     const next=tickTaxi(working,graph,weatherSeconds,discovered,gameNow);
+     const weatherFactor=(working.kind??'taxi')==='taxi'?weatherTaxiSpeedFactor(working.position,gameNow):1;
+     const next=tickTaxi(working,graph,elapsedSeconds,discovered,gameNow,weatherFactor);
      integratorMs+=performance.now()-integratorStarted;
      // The movement integrator reports the exact distance travelled this tick,
      // including junction crossings and the final step before route reset.

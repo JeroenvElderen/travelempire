@@ -1,4 +1,4 @@
-import {hardcodedRoadSpeedKph} from './hardcodedSpeedLimits';
+import {importedRoadSpeedKph} from './hardcodedSpeedLimits';
 import type {RoadSegment} from './roadTiles';
 import type {RoadTurnRestriction} from './osmTurnRestrictions';
 type Edge={to:string;meters:number;id:string;speedKph:number;highway?:string;layer?:number;bridge?:boolean;tunnel?:boolean;level?:number;taxiOnly?:boolean};

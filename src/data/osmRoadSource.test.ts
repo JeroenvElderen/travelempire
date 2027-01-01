@@ -16,6 +16,11 @@ describe('local OpenStreetMap road import',()=>{
  it('does not make paths or forbidden access into general driving roads',()=>{
   expect(parseRoadElements([...nodes,way(17,{highway:'footway'}),way(18,{highway:'service',access:'private'}),way(19,{highway:'service',access:'no',psv:'yes',taxi:'no'})])).toEqual([]);
  });
+ it('imports posted and directional limits and uses the road class when no limit is tagged',()=>{
+  const roads=parseRoadElements([...nodes,way(17,{highway:'primary',maxspeed:'30 mph','maxspeed:forward':'30','maxspeed:backward':'20'}),way(18,{highway:'motorway'})]);
+  expect(roads[0]).toMatchObject({speed:48,speedForward:30,speedBackward:20});
+  expect(roads[2].speed).toBe(130);
+ });
  it('retains taxi-only access and roundabout driving restrictions',()=>{
   const roads=parseRoadElements([...nodes,way(17,{highway:'service',access:'no',taxi:'yes','oneway:taxi':'-1'}),way(18,{highway:'secondary',junction:'roundabout'})]);
   expect(roads[0]).toMatchObject({taxiOnly:true,oneway:-1});

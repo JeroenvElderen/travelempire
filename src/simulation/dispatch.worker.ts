@@ -1,3 +1,4 @@
+import {importedRoadSpeedKph} from '../data/hardcodedSpeedLimits';
 import {forbiddenRoadTurn,mergeRoadTurnRestrictions} from './roadTurnRules';
 import {specialistFallbackRoles} from './explorerRoles';
 import {energyPercent,energyRangeKm} from './energy';
@@ -35,7 +36,7 @@ import {GREEK_AIRPORT_DEMAND_PLACES,GREEK_DISTRICT_DEMAND_PLACES,
  type PassengerDemandPlace} from './passengerPlaces';
 import {PassengerStopSpatialIndex,regionalPassengerDemand,type PassengerDepotRegion} from './passengerDepotDemand';
 import {HARBOUR_ACCESS_RADIUS_METERS,HARBOUR_ACCESS_EXTRA_METERS} from '../maritime/harbourUnlocks';
-import {createPassengerRequest,passengerPairKey,passengerRouteMetres,assignPassenger,dispatchScout,route,routeDiscovered,routeFromDirectedRoad,routeToNearestTarget,vehicleRoadApproach,nearest,nearbyRoadNodes,meters,trafficTravelSeconds,type RoadGraph,type Taxi,type PassengerRequest,type Point,type DirectedRoadAnchor} from './taxi';
+import {createPassengerRequest,passengerPairKey,passengerRouteMetres,assignPassenger,dispatchScout,route,routeDiscovered,routeFromDirectedRoad,routeToNearestTarget,vehicleRoadApproach,nearest,nearbyRoadNodes,meters,trafficTravelSeconds,speedForDirectedEdge,type RoadGraph,type Taxi,type PassengerRequest,type Point,type DirectedRoadAnchor} from './taxi';
 let graph:RoadGraph|null=null;
 // Two independent exploration planners run outside passenger dispatch.
 // Their results are committed by this coordinator only after validating the
@@ -684,7 +685,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|AddTurnRestrictio
     const add=(from:string,to:string)=>{
      let list=graph!.edges.get(from);
      if(!list){list=[];graph!.edges.set(from,list);}
-     list.push({to,meters:road.length,id:road.id,speedKph:road.speed,highway:road.highway,layer:road.layer,bridge:road.bridge,tunnel:road.tunnel,level:road.level,taxiOnly:road.taxiOnly});
+     list.push({to,meters:road.length,id:road.id,speedKph:importedRoadSpeedKph(road,from===a),highway:road.highway,layer:road.layer,bridge:road.bridge,tunnel:road.tunnel,level:road.level,taxiOnly:road.taxiOnly});
     };
     if(road.oneway!==-1)add(a,b);
     if(road.oneway!==1)add(b,a);
@@ -1164,14 +1165,12 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|AddTurnRestrictio
         mission.tripDistanceMeters))continue;
     let etaSeconds=0;
     for(let j=0;j<assigned.edgeIds.length;j++){
-     const from=nearest(activeGraph,assigned.path[j]);
-     const to=nearest(activeGraph,assigned.path[j+1]);
-     const edge=activeGraph.edges.get(from)?.find(e=>e.to===to&&e.id===assigned.edgeIds[j]);
-     const distance=edge?.meters??meters(assigned.path[j],assigned.path[j+1]);
-     etaSeconds+=trafficTravelSeconds(distance,edge?.speedKph??50,msg.gameNow??now,assigned.path[j],edge?.id);
+     const a=assigned.path[j],b=assigned.path[j+1],id=assigned.edgeIds[j];
+     const distance=meters(a,b);
+     etaSeconds+=trafficTravelSeconds(distance,speedForDirectedEdge(activeGraph,id,a,b),msg.gameNow??now,a,id);
     }
-    // Include the existing acceleration allowance; do not change motion
-    // physics or travel speed for different trip categories.
+    // Pickup ETA remains an estimate; use the same directed cruise limits
+    // as movement and retain a bounded acceleration/turning allowance.
     etaSeconds+=Math.min(12,assigned.edgeIds.length*0.5+4);
     const preference=normalDriverTripPreference(msg.driverTripPreferences?.[taxi.id]);
     const bid=advancedTaxiBid(taxiMode,taxi,mission,approachMetres,etaSeconds,

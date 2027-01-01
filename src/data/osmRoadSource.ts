@@ -1,6 +1,7 @@
 /** Small cached real-world road extracts for headquarters, explorers and street-level views.
  * OSM node and edge IDs match the original geographic import convention. */
 import type {RoadSegment} from './roadTiles';
+import {hardcodedRoadSpeedKph,parsePostedSpeedKph} from './hardcodedSpeedLimits';
 import {parseTurnRestrictions,type OSMRestrictionRelation,type RoadTurnRestriction} from './osmTurnRestrictions';
 type OSMNode={type:'node';id:number;lat:number;lon:number};
 type OSMWay={type:'way';id:number;nodes:number[];tags?:Record<string,string>};
@@ -25,8 +26,9 @@ export function parseRoadElements(elements:readonly OSMElement[]):RoadSegment[]{
   if(restricted&&!taxiOnly)continue;
   const direction=asTag(taxiOnly?(t['oneway:taxi']??t['oneway:psv']??t.oneway):t.oneway);
   const oneway=['-1','reverse'].includes(direction)?-1:['yes','true','1'].includes(direction)?1:['no','false','0'].includes(direction)?0:t.junction==='roundabout'||highway==='motorway'?1:0;
-  let speed=parseFloat(t.maxspeed??'');if((t.maxspeed??'').includes('mph'))speed*=1.609344;
-  if(!Number.isFinite(speed)||speed<5||speed>160)speed=50;
+  const speed=parsePostedSpeedKph(t.maxspeed)??hardcodedRoadSpeedKph(highway);
+  const speedForward=parsePostedSpeedKph(t['maxspeed:forward']);
+  const speedBackward=parsePostedSpeedKph(t['maxspeed:backward']);
   for(let i=1;i<e.nodes.length;i++){
    const a=nodes.get(e.nodes[i-1]),b=nodes.get(e.nodes[i]);if(!a||!b||a.id===b.id)continue;
    const id=e.id+':'+a.id+':'+b.id;if(seen.has(id))continue;
@@ -35,6 +37,8 @@ export function parseRoadElements(elements:readonly OSMElement[]):RoadSegment[]{
    const length=Math.round(Math.hypot(dx,dy)*6371000*100)/100;
    if(length<=0)continue;seen.add(id);
    const road:RoadSegment={id,a:a.id,b:b.id,coordinates:[[a.lon,a.lat],[b.lon,b.lat]],length,highway,speed:Math.round(speed),oneway};
+   if(speedForward!==undefined)road.speedForward=speedForward;
+   if(speedBackward!==undefined)road.speedBackward=speedBackward;
    const turns=restrictions.get(e.id)?.filter(rule=>rule.via===a.id||rule.via===b.id);
    if(turns?.length)road.turnRestrictions=turns;
    if(taxiOnly)road.taxiOnly=true;
@@ -152,11 +156,15 @@ export function loadStaticTurnRestrictions(id:string,size=.1):Promise<RoadTurnRe
 export function loadLocalRoadRegionById(id:string):Promise<RoadSegment[]>{
  const existing=localRequests.get(id);if(existing)return existing;
  const task=(async()=>{
-  const key=new URL('data/local-road-region/v3/'+id+'.json',window.location.href).href;
+  const key=new URL('data/local-road-region/v4/'+id+'.json',window.location.href).href;
   const saved=await cachedRegion(key);if(saved!==undefined)return saved;
+  // Previously cached road geometry and discoveries still work offline.
+  const legacy=await cachedRegion(new URL('data/local-road-region/v3/'+id+'.json',window.location.href).href);
+  if(legacy!==undefined&&typeof navigator!=='undefined'&&!navigator.onLine)return legacy;
   const request=requestTail.then(()=>downloadRegion(id));
   requestTail=request.catch(()=>{});
-  const roads=await request;await rememberRegion(key,roads);return roads;
+  try{const roads=await request;await rememberRegion(key,roads);return roads;}
+  catch(error){if(legacy!==undefined)return legacy;throw error;}
  })().finally(()=>localRequests.delete(id));localRequests.set(id,task);return task;
 }
 export function loadLocalRoadRegion(point:[number,number]):Promise<RoadSegment[]>{

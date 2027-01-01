@@ -1,4 +1,5 @@
-import {hardcodedRoadSpeedKph} from '../data/hardcodedSpeedLimits';
+import {hardcodedRoadSpeedKph,parsePostedSpeedKph} from '../data/hardcodedSpeedLimits';
+import {brakingEnvelope,cornerSpeedMps,drivingDynamics,integrateLegMotion} from './vehicleDynamics';
 import {fareForDistance} from './demand';
 import {regionalTrafficFactor,trafficGameTime,setTrafficGameTime} from './trafficConditions';
 import {passengerCompatible,type PassengerKind} from './passengerProfiles';
@@ -213,8 +214,8 @@ export type FinancialTransaction={id:string;time:number;taxiId?:string;descripti
 export type RoadGraph={nodes:Map<string,Point>;edges:Map<string,{to:string;meters:number;id:string;speedKph:number;highway?:string;layer?:number;bridge?:boolean;tunnel?:boolean;level?:number;taxiOnly?:boolean}[]>;nodeKeys:string[];turnRestrictions?:Map<string,RoadTurnRestriction[]>};
 const key=(p:Point)=>`${p[0].toFixed(6)},${p[1].toFixed(6)}`;
 export const meters=(a:Point,b:Point)=>{const lat=(a[1]+b[1])*Math.PI/360;return Math.hypot((a[0]-b[0])*111320*Math.cos(lat),(a[1]-b[1])*111320)};
-// Road speeds are fixed by highway category; OSM maxspeed is deliberately ignored.
-// Routed estimates and actual taxi movement use identical regional congestion.
+// Use imported posted speed limits with road-class fallbacks. Routed cruise
+// estimates and actual taxi movement use the same regional congestion.
 export function trafficFactor(speedKph:number,at=trafficGameTime(),point?:Point,roadId?:string):number{
  return regionalTrafficFactor(speedKph,at,point,roadId);
 }
@@ -223,7 +224,7 @@ export function trafficTravelSeconds(metres:number,speedKph:number,at=trafficGam
 }
 export const GAME_SPEED = 1;
 export function roadSpeedKph(properties:Record<string,unknown>):number {
- return hardcodedRoadSpeedKph(properties.highway??properties.roadType??properties.type);
+ return parsePostedSpeedKph(properties.maxspeed??properties.speedKph??properties.speed)??hardcodedRoadSpeedKph(properties.highway??properties.roadType??properties.type);
 }
 export async function loadRoadGraph():Promise<RoadGraph>{
  const response=await fetch(`${import.meta.env.BASE_URL}data/roads/preview.geojson`);
@@ -239,18 +240,20 @@ export async function loadRoadGraph():Promise<RoadGraph>{
   const id=String(props.segmentId??`edge-${i++}`);
   const oneway=String(props.oneway??'no');
   const speedKph=roadSpeedKph(props);
+  const forwardSpeed=parsePostedSpeedKph(props['maxspeed:forward'])??speedKph;
+  const backwardSpeed=parsePostedSpeedKph(props['maxspeed:backward'])??speedKph;
   for(let j=1;j<coords.length;j++){
    const a=coords[j-1],b=coords[j];
    if(!Array.isArray(a)||!Array.isArray(b))continue;
    const ak=key(a),bk=key(b),length=meters(a,b);
    if(length<0.01)continue;
    nodes.set(ak,a);nodes.set(bk,b);
-   const add=(from:string,to:string)=>{
+   const add=(from:string,to:string,limit:number)=>{
     if(!edges.has(from))edges.set(from,[]);
-    edges.get(from)!.push({to,meters:length,id,speedKph});
+    edges.get(from)!.push({to,meters:length,id,speedKph:limit});
    };
-   if(oneway!=='-1')add(ak,bk);
-   if(oneway!=='yes'&&oneway!=='1'&&oneway!=='true')add(bk,ak);
+   if(oneway!=='-1')add(ak,bk,forwardSpeed);
+   if(oneway!=='yes'&&oneway!=='1'&&oneway!=='true')add(bk,ak,backwardSpeed);
   }
  }
  return{nodes,edges,nodeKeys:[...nodes.keys()]};
@@ -1173,10 +1176,8 @@ export async function dispatchScout(
   edgeIds:ids,discoveryEdgeIds:discoveryAllowed?ids.filter(id=>discoveryAllowed.has(id)):ids,journeyEdges:[],leg:0,distanceIntoLeg:0,
   pickup:undefined,dropoff:undefined,fare:0,explorationSection:undefined,explorationSectionCompleted:undefined,explorationSectionTotal:undefined,scoutingRuns:(taxi.scoutingRuns??0)+1};
 }
-// Shared integrator: simulation and marker animation use exactly the same road speeds.
-// Acceleration/deceleration is expressed in real seconds (1x wall time).
-// PR D: Road-speed-aware vehicle dynamics. Only speed integration changes;
-// existing route, discovery, dispatch and arrival handling remain untouched.
+// Authoritative movement integrates bounded acceleration/braking in real
+// seconds; UI animation interpolates only between confirmed positions.
 const clamp=(value:number,low:number,high:number)=>Math.max(low,Math.min(high,value));
 // Road graphs are keyed by OSM node IDs, not coordinate strings.
 // Cache an edge-ID speed index per graph snapshot to avoid O(E) work per frame.
@@ -1209,7 +1210,16 @@ export function speedForEdge(graph:RoadGraph,id:string|undefined):number{
  }
  return index.speeds.get(id)??50;
 }
-export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=trafficGameTime()):{taxi:Taxi;crossed:string[];distanceMeters:number;blockedTurn?:boolean;waitingForRoadData?:boolean}{
+/** Direction-specific limits may differ on the same OSM way. */
+export function speedForDirectedEdge(graph:RoadGraph,id:string|undefined,start:Point,end:Point):number{
+ if(id&&realRoadId(id)){
+  const anchor=directedRoadLeg(graph,id,start,end);
+  const edge=anchor&&(graph.edges.get(anchor.fromNode)??[]).find(e=>e.id===id&&e.to===anchor.toNode);
+  if(edge)return edge.speedKph;
+ }
+ return speedForEdge(graph,id);
+}
+export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=trafficGameTime(),speedMultiplier=1):{taxi:Taxi;crossed:string[];distanceMeters:number;blockedTurn?:boolean;waitingForRoadData?:boolean}{
  if(taxi.status==='IDLE'||taxi.path.length<2||!Number.isFinite(realSeconds)||realSeconds<=0)return{taxi,crossed:[],distanceMeters:0};
  const t={...taxi};
  const crossed:string[]=[];
@@ -1219,6 +1229,55 @@ export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=
  // caps foreground frame delays and excludes background/offline time.
  // Silently truncating here prevented valid long ticks from reaching arrivals.
  let time=realSeconds*GAME_SPEED;
+ const dynamics=drivingDynamics(taxi);
+ const multiplier=Number.isFinite(speedMultiplier)?clamp(speedMultiplier,.15,1):1;
+ const passengerTaxi=!taxi.kind||taxi.kind==='taxi';
+ const stopAtNext=taxi.status==='REPOSITIONING'&&taxi.repositionStopPending||
+  taxi.kind==='explorer'&&taxi.explorationStopPending;
+ // Cache only within this integration call. Newly streamed roads, incidents,
+ // changed paths and weather immediately affect the next simulation tick.
+ const caps=new Map<number,number>(),anchors=new Map<number,DirectedRoadAnchor|undefined>();
+ const anchorAt=(leg:number)=>{
+  if(!anchors.has(leg))anchors.set(leg,directedRoadLeg(graph,t.edgeIds[leg]??'',t.path[leg],t.path[leg+1]));
+  return anchors.get(leg);
+ };
+ const capAt=(leg:number)=>{
+  const cached=caps.get(leg);if(cached!==undefined)return cached;
+  const id=t.edgeIds[leg],a=t.path[leg],b=t.path[leg+1];
+  if(!a||!b||!roadSegmentLoaded(graph,id??'')){caps.set(leg,0);return 0;}
+  const anchor=realRoadId(id??'')?anchorAt(leg):undefined;
+  const directed=anchor&&(graph.edges.get(anchor.fromNode)??[]).find(e=>e.id===id&&e.to===anchor.toNode);
+  const posted=directed?.speedKph??speedForEdge(graph,id);
+  const limit=Number.isFinite(posted)?clamp(posted,5,160):50;
+  const traffic=passengerTaxi?trafficFactor(limit,gameAt,a,id):1;
+  const cap=Math.max(.15,limit*traffic*multiplier/3.6);
+  caps.set(leg,cap);return cap;
+ };
+ const exitAt=(leg:number)=>{
+  const cap=capAt(leg);
+  if(stopAtNext||leg>=t.path.length-2)return 0;
+  let exit=cap,ahead=0;
+  // Propagate approaching lower limits, corners and stops backward along
+  // enough actual road distance to brake. Bound dense OSM micro-segments.
+  for(let i=leg;i<t.path.length-1&&i<leg+256;i++){
+   let vertex=0;
+   if(i<t.path.length-2&&capAt(i+1)>0){
+    const from=realRoadId(t.edgeIds[i]??'')?anchorAt(i):undefined;
+    const next=realRoadId(t.edgeIds[i+1]??'')?anchorAt(i+1):undefined;
+    const invalid=realRoadId(t.edgeIds[i+1]??'')&&!next||
+     !!(from&&next&&(from.toNode!==next.fromNode||
+      forbiddenRoadTurn(graph,from.fromNode,from.toNode,next.toNode,undefined,passengerTaxi,next.edgeId,from.edgeId)));
+    if(!invalid)vertex=Math.min(capAt(i),capAt(i+1),cornerSpeedMps(t.path[i],t.path[i+1],t.path[i+2],dynamics.lateral));
+   }
+   exit=Math.min(exit,brakingEnvelope(vertex,ahead,dynamics.braking));
+   if(vertex===0||ahead>=exit*exit/(2*dynamics.braking)||i===t.path.length-2)return exit;
+   ahead+=meters(t.path[i+1],t.path[i+2]);
+   if(ahead>=exit*exit/(2*dynamics.braking))return exit;
+  }
+  // With unusually dense geometry do not assume road beyond the bound
+  // is clear: keep enough margin to stop within the inspected distance.
+  return Math.min(exit,brakingEnvelope(0,ahead,dynamics.braking));
+ };
  while(time>0.00001&&t.leg<t.path.length-1){
   const a=t.path[t.leg],b=t.path[t.leg+1];
   const activeId=t.edgeIds[t.leg]??'';
@@ -1229,7 +1288,7 @@ export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=
   t.waitingForRoadData=undefined;
   if(t.distanceIntoLeg<=.01){
    const incoming=vehicleRoadApproach(graph,t);
-   const next=directedRoadLeg(graph,t.edgeIds[t.leg]??'',a,b);
+   const next=anchorAt(t.leg);
    const realId=realRoadId(activeId);
    if((realId&&!next)||next&&incoming&&(incoming.toNode!==next.fromNode||
     forbiddenRoadTurn(graph,incoming.fromNode,incoming.toNode,next.toNode,undefined,!t.kind||t.kind==='taxi',next.edgeId,incoming.edgeId))){
@@ -1237,37 +1296,30 @@ export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=
    }
   }
   const length=meters(a,b);
-  const roadSpeed=clamp(speedForEdge(graph,t.edgeIds[t.leg]),5,160);
-  const drivingSpeed=(!taxi.kind||taxi.kind==='taxi')?
-   Math.max(5,roadSpeed*trafficFactor(roadSpeed,gameAt,a,t.edgeIds[t.leg])):roadSpeed;
-  const metersPerSecond=drivingSpeed/3.6;
-  t.speedKph=drivingSpeed;
   const remaining=Math.max(0,length-t.distanceIntoLeg);
-  const stepSeconds=Math.min(time,remaining/metersPerSecond);
-  const moved=metersPerSecond*stepSeconds;
-  t.distanceIntoLeg+=moved;
-  distanceMeters+=moved;
+  const step=integrateLegMotion((t.speedKph??0)/3.6,capAt(t.leg),exitAt(t.leg),remaining,time,dynamics);
+  t.speedKph=step.speed*3.6;
+  t.distanceIntoLeg+=step.distance;
+  distanceMeters+=step.distance;
   const fraction=length>0?clamp(t.distanceIntoLeg/length,0,1):1;
   t.position=[a[0]+(b[0]-a[0])*fraction,a[1]+(b[1]-a[1])*fraction];
-  time-=stepSeconds;
-  if(t.distanceIntoLeg>=length-0.0001){
+  time-=step.seconds;
+  if(step.arrived){
    const id=t.edgeIds[t.leg];if(id)crossed.push(id);
    const approach=id?directedRoadLeg(graph,id,a,b):undefined;
    t.lastRoadFrom=approach?.fromNode??key(a);t.lastRoadTo=approach?.toNode??key(b);t.lastRoadId=id;
    t.leg++;t.distanceIntoLeg=0;t.position=b;
-   if(t.leg<t.path.length-1){
-    t.speedKph=clamp(speedForEdge(graph,t.edgeIds[t.leg]),5,160);
-   }
-   if(t.status==='REPOSITIONING'&&t.repositionStopPending||t.kind==='explorer'&&t.explorationStopPending)break;
+   if(t.leg>=t.path.length-1||stopAtNext)t.speedKph=0;
+   if(stopAtNext)break;
   }
-  if(stepSeconds<=0&&remaining>0)break;
+  if(step.seconds<=0&&!step.arrived)break;
  }
  return{taxi:t,crossed,distanceMeters};
 }
-export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoads?:Set<string>,gameAt=trafficGameTime()):{taxi:Taxi;earned:number;finished:boolean;discovered:string[];distanceMeters:number}{
+export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoads?:Set<string>,gameAt=trafficGameTime(),speedMultiplier=1):{taxi:Taxi;earned:number;finished:boolean;discovered:string[];distanceMeters:number}{
  if(taxi.status==='IDLE'||taxi.status==='REFUELLING'||taxi.status==='PAUSED')return{taxi,earned:0,finished:false,discovered:[],distanceMeters:0};
  setTrafficGameTime(gameAt);
- const advanced=advanceTaxi(taxi,graph,seconds,gameAt);
+ const advanced=advanceTaxi(taxi,graph,seconds,gameAt,speedMultiplier);
  // Only completed graph edges are discovered. advanceTaxi reports an edge
  // when the vehicle reaches its destination node, never partway through.
  // Discovery is not the same as driving: transit on another category never reveals it.
@@ -1349,7 +1401,7 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
    for(let i=0;i<next.edgeIds.length;i++){
     const distance=meters(next.path[i],next.path[i+1]);
     if(!(distance>0))continue;
-    const speed=speedForEdge(graph,next.edgeIds[i]);
+    const speed=speedForDirectedEdge(graph,next.edgeIds[i],next.path[i],next.path[i+1]);
     const freeFlow=distance/(Math.max(5,speed)/3.6);
     const congested=trafficTravelSeconds(distance,speed,gameAt,next.path[i],next.edgeIds[i]);
     if(Number.isFinite(congested))estimatedTrafficDelaySeconds+=Math.max(0,congested-freeFlow);

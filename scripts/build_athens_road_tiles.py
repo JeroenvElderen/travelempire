@@ -22,10 +22,22 @@ HIGHWAYS = set("motorway motorway_link trunk trunk_link primary primary_link sec
 PARENTS = ("access", "vehicle", "motor_vehicle", "motorcar")
 TILES = {f"{x}_{y}" for x in range(236, 239) for y in range(379, 381)}
 FORMAT = "travelempire-road-tiles-v2-levels"
+SPEED_FALLBACK = dict(motorway=130, motorway_link=60, trunk=110, trunk_link=60, primary=90, primary_link=50, secondary=80, secondary_link=45, tertiary=70, tertiary_link=40, residential=50, living_street=20, unclassified=70, service=30, road=50, track=30)
 ROOT = Path(__file__).resolve().parents[1]
 
 def tag(value):
     return str(value or "").strip().lower()
+
+def posted_speed(value):
+    raw = tag(value)
+    if raw == "walk":
+        return 5
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(mph|km/?h|kph)?", raw)
+    if not match:
+        return None
+    speed = float(match[1]) * (1.609344 if match[2] == "mph" else 1)
+    return min(160, speed) if 5 <= speed <= 240 else None
+
 
 def relation_rules(tags, members):
     """Match the live importer's unconditional single-via-node policy."""
@@ -73,7 +85,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         tmp = Path(tmp)
-        outputs = {key: stack.enter_context(gzip.open(tmp / f"athens-{key}-turns.v2.jsonl.gz", "wt", encoding="utf-8", compresslevel=6)) for key in TILES}
+        outputs = {key: stack.enter_context(gzip.open(tmp / f"athens-{key}-speed-turns.v2.jsonl.gz", "wt", encoding="utf-8", compresslevel=6)) for key in TILES}
 
         class Handler(osmium.SimpleHandler):
             def way(self, way):
@@ -88,14 +100,12 @@ def main():
                     return
                 direction = tag(t.get("oneway:taxi", t.get("oneway:psv", t.get("oneway"))) if taxi_only else t.get("oneway"))
                 oneway = -1 if direction in {"-1", "reverse"} else 1 if direction in {"yes", "true", "1"} else 0 if direction in {"no", "false", "0"} else int(t.get("junction") == "roundabout" or highway == "motorway")
-                try:
-                    raw = tag(t.get("maxspeed"))
-                    speed = float(raw.split()[0]) * (1.609344 if "mph" in raw else 1)
-                    if not 5 <= speed <= 160:
-                        speed = 50
-                except (ValueError, IndexError):
-                    speed = 50
+                speed = posted_speed(t.get("maxspeed")) or SPEED_FALLBACK.get(highway, 50)
                 extras = {"taxiOnly": True} if taxi_only else {}
+                for tag_name, field in (("maxspeed:forward", "speedForward"), ("maxspeed:backward", "speedBackward")):
+                    value = posted_speed(t.get(tag_name))
+                    if value is not None:
+                        extras[field] = value
                 for name in ("layer", "level"):
                     if name in t:
                         try:
@@ -147,7 +157,7 @@ def main():
         for key in sorted(TILES):
             if not counts[key]:
                 continue
-            filename = f"athens-{key}-turns.v2.jsonl.gz"
+            filename = f"athens-{key}-speed-turns.v2.jsonl.gz"
             if (tmp / filename).stat().st_size >= 25*1024*1024:
                 raise SystemExit(f"Package exceeds static asset size: {filename}")
             with gzip.open(tmp / filename, "rt", encoding="utf-8") as data:
@@ -155,6 +165,7 @@ def main():
                     raise SystemExit(f"Road package validation failed: {filename}")
             shutil.move(str(tmp / filename), str(dest / filename))
             (dest / f"athens-{key}.v2.jsonl.gz").unlink(missing_ok=True)
+            (dest / f"athens-{key}-turns.v2.jsonl.gz").unlink(missing_ok=True)
             manifest["tiles"][key] = {"file": filename, "edges": counts[key]}
         manifest_path.write_text(json.dumps(manifest, indent=2)+"\n")
         print(f"Generated and verified {sum(counts.values())} real segments: {dict(counts)}")

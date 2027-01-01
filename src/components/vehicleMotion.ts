@@ -63,3 +63,12 @@ export function staleMotion(from:Taxi,to:Taxi):boolean{
  return sameDirectedRoute(from,to)&&(to.leg<from.leg||
   to.leg===from.leg&&to.distanceIntoLeg+0.001<from.distanceIntoLeg);
 }
+
+/** Visual easing only: approximate the speed ramp between confirmed ticks
+ * without ever predicting beyond the end or moving backwards on the path. */
+export function acceleratedMotionFraction(from:Taxi,to:Taxi,fraction:number):number{
+ const f=Math.max(0,Math.min(1,fraction));
+ if(!Number.isFinite(from.speedKph)||!Number.isFinite(to.speedKph))return f;
+ const a=Math.max(0,from.speedKph??0),b=Math.max(0,to.speedKph??0);
+ return a+b>0?(2*a*f+(b-a)*f*f)/(a+b):f*f*(3-2*f);
+}

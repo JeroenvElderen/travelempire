@@ -4,7 +4,7 @@ import {loadStaticTurnRestrictions,loadLocalRoadRegionById,localRegionId,localRe
 import {mergeRoadTurnRestrictions} from '../simulation/roadTurnRules';
 import type {RoadTurnRestriction} from './osmTurnRestrictions';
 import {diagnostic} from '../frontendDiagnostics';
-import {hardcodedRoadSpeedKph} from './hardcodedSpeedLimits';
+import {importedRoadSpeedKph} from './hardcodedSpeedLimits';
 import {loadRoadTile,releaseRoadTile,roadTileManifest,tileId,type RoadSegment} from './roadTiles';
 import type {Point,RoadGraph} from '../simulation/taxi';
 import type {FerryNetwork} from '../maritime/ferries';
@@ -456,11 +456,10 @@ export class RoadNetworkManager {
     this.graph.nodes.set(b,road.coordinates[1]);
     this.graph.nodeKeys.push(b);
    }
-   const speed=hardcodedRoadSpeedKph(road.highway);
    const add=(from:string,to:string)=>{
     let links=this.graph.edges.get(from);
     if(!links){links=[];this.graph.edges.set(from,links);}
-    links.push({to,meters:road.length,id:road.id,speedKph:speed,
+    links.push({to,meters:road.length,id:road.id,speedKph:importedRoadSpeedKph(road,from===a),
      highway:road.highway,layer:road.layer,bridge:road.bridge,tunnel:road.tunnel,
      level:road.level,taxiOnly:road.taxiOnly});
    };
