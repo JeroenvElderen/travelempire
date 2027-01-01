@@ -1,3 +1,4 @@
+import {mergeRoadTurnRestrictions} from './roadTurnRules';
 import {vehicleRoadApproach,type DirectedRoadAnchor,type Taxi,type RoadGraph,type Point} from './taxi';
 import {resolvePurpleExplorerStart,prependPurpleStart} from './explorerStart';
 import {planSpecialistMission} from './explorerPlanCore';
@@ -30,6 +31,7 @@ let roadCount=0;
 const roleAllowed=(_role:Taxi['explorerRole']):Set<string>=>allExplorableRoads;
 function addRoads(roads:RoadSegment[]):void{
  for(const road of roads){
+  mergeRoadTurnRestrictions(graph,road.turnRestrictions);
   if(known.has(road.id)||road.coordinates?.length!==2||!Number.isFinite(road.length)||road.length<=0)continue;
   known.add(road.id);roadCount++;
   if(!road.taxiOnly)allExplorableRoads.add(road.id);

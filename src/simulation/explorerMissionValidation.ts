@@ -2,7 +2,7 @@
  * Both desktop planning results and iPhone's in-worker plans use this exact
  * policy. A geometric intersection is not a legal OSM junction.
  */
-import {forbiddenUTurn} from './roadTurnRules';
+import {forbiddenRoadTurn,explicitlyForbiddenTurn} from './roadTurnRules';
 import {hasInvalidRedApproach} from './roundaboutTransit';
 import {meters,type RoadGraph,type Point} from './taxi';
 import type {PurpleStart} from './explorerStart';
@@ -42,7 +42,7 @@ export function validateExplorerMission(
  // Validate every step in the same directed graph with explicit node
  // continuity. Avoid nearest() on each step: that can jump from a tunnel
  // node onto a nearby bridge node where their coordinates overlap.
- let cursor=start.node,incoming=start.incomingNode??'';
+ let cursor=start.node,incoming=start.incomingNode??'',incomingId=start.incomingRoadId;
  const offset=start.connector;
  for(let i=0;i<mission.edgeIds.length;i++){
   const id=mission.edgeIds[i];
@@ -66,8 +66,9 @@ export function validateExplorerMission(
   const directed=(graph.edges.get(cursor)??[]).find(e=>e.id===id&&e.meters>0&&!e.taxiOnly&&
    !!graph.nodes.get(e.to)&&meters(graph.nodes.get(e.to)!,mission.path[i+1])<=2);
   if(!directed)return fail('road-direction-or-layer-disconnected');
-  if(forbiddenUTurn(graph,incoming,cursor,directed.to,undefined,false))return fail('illegal-u-turn');
-  incoming=cursor;cursor=directed.to;
+  if(explicitlyForbiddenTurn(graph,incoming,cursor,directed.to,false,id,incomingId))return fail('osm-turn-restriction');
+  if(forbiddenRoadTurn(graph,incoming,cursor,directed.to,undefined,false,id,incomingId))return fail('illegal-u-turn');
+  incoming=cursor;incomingId=id;cursor=directed.to;
  }
  if(reservedNodes.has(cursor)&&cursor!==allowReservedEndNode)
   return fail('reserved-destination');

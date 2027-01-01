@@ -14,6 +14,7 @@ export type PurpleStart={
  distanceFromRoadMeters:number;
  /** Actual node on the preceding segment, retained across mission changes. */
  incomingNode?:string;
+ incomingRoadId?:string;
  connector?:{from:Point;to:Point;edgeId:string};
 };
 
@@ -34,13 +35,13 @@ export function resolvePurpleExplorerStart(
   const outgoing=(graph.edges.get(approach.toNode)??[]).find(e=>e.meters>0&&!e.taxiOnly&&discovered.has(e.id));
   if(atDestination&&(discovered.has(approach.edgeId)||outgoing))
    return {node:approach.toNode,roadId:discovered.has(approach.edgeId)?approach.edgeId:outgoing!.id,
-    distanceFromRoadMeters:meters(position,to),incomingNode:approach.fromNode};
+    distanceFromRoadMeters:meters(position,to),incomingNode:approach.fromNode,incomingRoadId:approach.edgeId};
   // A vehicle between intersections must continue along the segment it
   // actually entered, not snap to the closer (possibly upstream) endpoint.
   const length=meters(from,to),offset=meters(from,position)+meters(position,to)-length;
   if(discovered.has(approach.edgeId)&&offset<=4&&meters(position,to)<length+2)
    return {node:approach.toNode,roadId:approach.edgeId,distanceFromRoadMeters:Math.max(0,offset),
-    incomingNode:approach.fromNode,connector:{from:position,to,edgeId:approach.edgeId}};
+    incomingNode:approach.fromNode,incomingRoadId:approach.edgeId,connector:{from:position,to,edgeId:approach.edgeId}};
   return null;
  }
  const closestNode=nearest(graph,position);
@@ -90,7 +91,7 @@ export function resolvePurpleExplorerStart(
   const hasPurpleExit=(graph.edges.get(depart)??[]).some(e=>discovered.has(e.id)&&e.meters>0);
   const score=offset*1000+(nearSource?0:travel)+(hasPurpleExit?0:200);
   if(score>=bestScore)return;
-  best={node:depart,roadId:id,distanceFromRoadMeters:offset,connector,incomingNode:nearSource?undefined:from};
+  best={node:depart,roadId:id,distanceFromRoadMeters:offset,connector,incomingNode:nearSource?undefined:from,incomingRoadId:nearSource?undefined:id};
   bestScore=score;
  };
  if(endpoints){

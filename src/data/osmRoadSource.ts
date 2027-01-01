@@ -1,9 +1,10 @@
 /** Small cached real-world road extracts for headquarters, explorers and street-level views.
  * OSM node and edge IDs match the original geographic import convention. */
 import type {RoadSegment} from './roadTiles';
+import {parseTurnRestrictions,type OSMRestrictionRelation} from './osmTurnRestrictions';
 type OSMNode={type:'node';id:number;lat:number;lon:number};
 type OSMWay={type:'way';id:number;nodes:number[];tags?:Record<string,string>};
-type OSMElement=OSMNode|OSMWay;
+type OSMElement=OSMNode|OSMWay|OSMRestrictionRelation;
 const HIGHWAYS=new Set(['motorway','motorway_link','trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street','service','road','track']);
 const parents=['access','vehicle','motor_vehicle','motorcar'];
 const granted=new Set(['yes','designated','permissive']);
@@ -12,6 +13,7 @@ const asTag=(value:unknown)=>String(value??'').trim().toLowerCase();
 export function parseRoadElements(elements:readonly OSMElement[]):RoadSegment[]{
  const nodes=new Map<number,OSMNode>();
  for(const e of elements)if(e.type==='node'&&Number.isFinite(e.lat)&&Number.isFinite(e.lon))nodes.set(e.id,e);
+ const restrictions=parseTurnRestrictions(elements.filter((e):e is OSMRestrictionRelation=>e.type==='relation'));
  const result:RoadSegment[]=[];const seen=new Set<string>();
  for(const e of elements){
   if(e.type!=='way'||!Array.isArray(e.nodes))continue;
@@ -33,6 +35,8 @@ export function parseRoadElements(elements:readonly OSMElement[]):RoadSegment[]{
    const length=Math.round(Math.hypot(dx,dy)*6371000*100)/100;
    if(length<=0)continue;seen.add(id);
    const road:RoadSegment={id,a:a.id,b:b.id,coordinates:[[a.lon,a.lat],[b.lon,b.lat]],length,highway,speed:Math.round(speed),oneway};
+   const turns=restrictions.get(e.id)?.filter(rule=>rule.via===a.id||rule.via===b.id);
+   if(turns?.length)road.turnRestrictions=turns;
    if(taxiOnly)road.taxiOnly=true;
    const layer=Number(t.layer),level=Number(t.level);
    if(t.layer!==undefined&&Number.isFinite(layer))road.layer=layer;
@@ -46,7 +50,7 @@ export function parseRoadElements(elements:readonly OSMElement[]):RoadSegment[]{
 }
 
 export const LOCAL_REGION_SIZE=.02;
-const CACHE_NAME='travelempire-real-regions-v2';
+const CACHE_NAME='travelempire-real-regions-v3-turns';
 const localRequests=new Map<string,Promise<RoadSegment[]>>();
 type Bounds={west:number;east:number;south:number;north:number};
 export function localRegionId(point:[number,number]):string{
@@ -98,7 +102,7 @@ async function downloadRegion(id:string):Promise<RoadSegment[]>{
  // An overlap covers border junctions without inventing connections.
  const b=localRegionBounds(id,.003);
  const box=[b.south,b.west,b.north,b.east].map(n=>n.toFixed(5)).join(',');
- const q='[out:json][timeout:25];way["highway"~"^('+[...HIGHWAYS].join('|')+')$"]('+box+');(._;>;);out body;';
+ const q='[out:json][timeout:25];way["highway"~"^('+[...HIGHWAYS].join('|')+')$"]('+box+')->.roads;rel(bw.roads)["type"~"^restriction(:.*)?$"]->.turns;node(w.roads)->.nodes;(.roads;.nodes;.turns;);out body;';
  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),35000);
  try{
   const endpoint=(import.meta.env.VITE_OSM_OVERPASS_URL??'https://overpass-api.de/api/interpreter').trim();
@@ -116,7 +120,7 @@ async function downloadRegion(id:string):Promise<RoadSegment[]>{
 export function loadLocalRoadRegionById(id:string):Promise<RoadSegment[]>{
  const existing=localRequests.get(id);if(existing)return existing;
  const task=(async()=>{
-  const key=new URL('data/local-road-region/v2/'+id+'.json',window.location.href).href;
+  const key=new URL('data/local-road-region/v3/'+id+'.json',window.location.href).href;
   const saved=await cachedRegion(key);if(saved!==undefined)return saved;
   const request=requestTail.then(()=>downloadRegion(id));
   requestTail=request.catch(()=>{});

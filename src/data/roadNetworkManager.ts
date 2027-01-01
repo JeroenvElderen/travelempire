@@ -1,4 +1,6 @@
 import {loadLocalRoadRegionById,localRegionId,localRegionCenter,localRegionBounds,localRegionIdsForBounds} from './osmRoadSource';
+import {mergeRoadTurnRestrictions} from '../simulation/roadTurnRules';
+import type {RoadTurnRestriction} from './osmTurnRestrictions';
 import {diagnostic} from '../frontendDiagnostics';
 import {hardcodedRoadSpeedKph} from './hardcodedSpeedLimits';
 import {loadRoadTile,releaseRoadTile,roadTileManifest,tileId,type RoadSegment} from './roadTiles';
@@ -21,7 +23,7 @@ const MAX_CONCURRENT=1;
 // Keep the first usable graph immediate; coalesce later tile updates on mobile.
 const GRAPH_PUBLISH_INTERVAL_MS=15000;
 type GraphEdge={to:string;meters:number;id:string;speedKph:number;highway?:string;layer?:number;bridge?:boolean;tunnel?:boolean;level?:number;taxiOnly?:boolean};
-type GraphDelta={id:number;nodes:[string,Point][];edges:[string,GraphEdge[]][];count:number};
+type GraphDelta={id:number;nodes:[string,Point][];edges:[string,GraphEdge[]][];count:number;turnRestrictions?:RoadTurnRestriction[]};
 const MAX_PENDING_TILES=IOS_REDUCED_MEMORY?3:32; // Bound speculative prefetch work for large fleets.
 export class RoadNetworkManager {
  private loaded=new Set<string>();private queued=new Set<string>();private queue:string[]=[];
@@ -355,6 +357,7 @@ export class RoadNetworkManager {
   for(let i=0;i<roads.length;i++){
    if(this.disposed)break;
    const road=roads[i];
+   mergeRoadTurnRestrictions(this.graph,road.turnRestrictions);
    if(road.coordinates?.length!==2||!Number.isFinite(road.length)||road.length<=0||
       seenInTile.has(road.id))continue;
    seenInTile.add(road.id);
@@ -400,6 +403,7 @@ export class RoadNetworkManager {
   // delta is applied to the live graph; rendering is yielded between batches.
   const workerStarted=performance.now();const delta=await this.prepareInWorker(roads);diagnostic('roads:worker',`processingMs=${Math.round(performance.now()-workerStarted)} nodes=${delta.nodes.length} edges=${delta.count}`);
   if(this.disposed)return;
+  mergeRoadTurnRestrictions(this.graph,delta.turnRestrictions);
   const applyStarted=performance.now();let applyCpuMs=0,applyYields=0;let nodeIndex=0,edgeIndex=0;
   while(nodeIndex<delta.nodes.length||edgeIndex<delta.edges.length){
    const sliceStarted=performance.now();const deadline=sliceStarted+MERGE_BUDGET_MS;

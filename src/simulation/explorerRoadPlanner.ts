@@ -1,5 +1,5 @@
 import type {RoadGraph,Point,Taxi} from './taxi';
-import {forbiddenUTurn,turnStateKey} from './roadTurnRules';
+import {explicitlyForbiddenTurn,forbiddenRoadTurn,turnStateKey} from './roadTurnRules';
 import {roundaboutBridges} from './roundaboutTransit';
 
 export type ExplorerRouteDiagnostic={
@@ -59,10 +59,10 @@ export function planReachableExplorerRoad(
  const safeExit=(from:string,to:string,id:string,requirePurple=false):EscapeStep[]|null=>{
   const cacheKey=from+'|'+to+'|'+id+'|'+requirePurple;
   if(escapes.has(cacheKey))return escapes.get(cacheKey)!;
-  const reverse=(graph.edges.get(to)??[]).some(e=>e.to===from&&e.id===id&&e.meters>0&&!e.taxiOnly);
+  const reverse=(graph.edges.get(to)??[]).some(e=>e.to===from&&e.id===id&&e.meters>0&&!e.taxiOnly&&!explicitlyForbiddenTurn(graph,from,to,from,false,id,id));
   if(reverse&&!requirePurple){escapes.set(cacheKey,[]);return [];}
   // Already at a purple road junction, hence an existing connected exit.
-  if(!requirePurple&&(graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0&&!e.taxiOnly&&!forbiddenUTurn(graph,from,to,e.to,undefined,false))){
+  if(!requirePurple&&(graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0&&!e.taxiOnly&&!forbiddenRoadTurn(graph,from,to,e.to,undefined,false,e.id,id))){
    escapes.set(cacheKey,[]);return [];
   }
   const initial=turnStateKey(to,from);
@@ -75,7 +75,7 @@ export function planReachableExplorerRoad(
    const item=queue[i],node=item.node;
    for(const edge of graph.edges.get(node)??[]){
     if(edge.meters<=0||edge.taxiOnly||
-     forbiddenUTurn(graph,item.incoming,node,edge.to,undefined,false))continue;
+     forbiddenRoadTurn(graph,item.incoming,node,edge.to,undefined,false,edge.id))continue;
     const purple=explored.has(edge.id);
     if(!purple&&(reservedRoads.has(edge.id)||reservedTargets.has(edge.to)))continue;
     const key=turnStateKey(edge.to,node);
@@ -128,7 +128,7 @@ export function planReachableExplorerRoad(
   for(const edge of links){
    if(edge.meters<=0||edge.taxiOnly||!eligible.has(edge.id)||explored.has(edge.id)||
       reservedRoads.has(edge.id)||reservedTargets.has(edge.to))continue;
-   if(forbiddenUTurn(graph,current.incoming,current.node,edge.to,undefined,false))continue;
+   if(forbiddenRoadTurn(graph,current.incoming,current.node,edge.to,undefined,false,edge.id))continue;
    diag.reachableClassEdges++;
    if(!safeRoad(current.node,edge.to,edge.id))continue;
    winner={from:current.node,to:edge.to,id:edge.id,state:current.key};break;
@@ -140,7 +140,7 @@ export function planReachableExplorerRoad(
    // A vehicle cannot cross any red road to reach its first eligible
    // discovery. It may transfer as far as necessary along existing purple.
    if(!purple)continue;
-   if(forbiddenUTurn(graph,current.incoming,current.node,edge.to,undefined,false))continue;
+   if(forbiddenRoadTurn(graph,current.incoming,current.node,edge.to,undefined,false,edge.id))continue;
    const next=current.distance+edge.meters,key=turnStateKey(edge.to,current.node);
    if(next>maxTravel||next>=(distances.get(key)??Infinity))continue;
    distances.set(key,next);
@@ -155,7 +155,7 @@ export function planReachableExplorerRoad(
    let incoming=current.incoming,legal=true;
    for(let i=0;i<bridge.ids.length;i++){
     const from=bridge.nodes[i],to=bridge.nodes[i+1];
-    if(forbiddenUTurn(graph,incoming,from,to,undefined,false)||!(graph.edges.get(from)??[]).some(e=>e.id===bridge.ids[i]&&e.to===to&&!e.taxiOnly)){legal=false;break;}
+    if(forbiddenRoadTurn(graph,incoming,from,to,undefined,false,bridge.ids[i],i>0?bridge.ids[i-1]:undefined)||!(graph.edges.get(from)??[]).some(e=>e.id===bridge.ids[i]&&e.to===to&&!e.taxiOnly)){legal=false;break;}
     incoming=from;
    }
    if(!legal)continue;
@@ -212,7 +212,8 @@ export function planReachableExplorerRoad(
   const forwards=(graph.edges.get(cursor)??[]).filter(e=>
    e.meters>0&&!e.taxiOnly&&eligible.has(e.id)&&!explored.has(e.id)&&
    !used.has(e.id)&&!reservedRoads.has(e.id)&&
-   !reservedTargets.has(e.to)&&e.to!==previous)
+   !reservedTargets.has(e.to)&&e.to!==previous&&
+   !forbiddenRoadTurn(graph,previous,cursor,e.to,undefined,false,e.id,ids.at(-1)))
     .map(e=>({e,cos:angle(previous,cursor,e.to)}))
     .filter(item=>item.cos>=0.70).sort((a,b)=>b.cos-a.cos);
   const next=forwards.find(item=>safeRoad(cursor,item.e.to,item.e.id))?.e;

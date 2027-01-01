@@ -1,10 +1,11 @@
 /** Geographic road tiles. No administrative regions are used at runtime. */
+import type {RoadTurnRestriction} from './osmTurnRestrictions';
 import {localDataRoot,remoteDataRoot} from './worldData';
 import {isIOSWebKit} from './roadMemoryPolicy';
 const IOS_REDUCED_MEMORY=typeof navigator!=='undefined'&&isIOSWebKit(navigator.userAgent);
 export interface RoadSegment {id:string;a:number;b:number;coordinates:[[number,number],[number,number]];length:number;highway:string;speed:number;oneway:number;
  /** Optional OSM vertical metadata; absent on existing v1 tiles. */
- layer?:number;bridge?:boolean;tunnel?:boolean;level?:number;taxiOnly?:boolean;
+ layer?:number;bridge?:boolean;tunnel?:boolean;level?:number;taxiOnly?:boolean;turnRestrictions?:RoadTurnRestriction[];
 }
 type Manifest={format:string;tileSize:number;tiles:Record<string,{file:string;edges:number;partial?:boolean}>};
 let manifestPromise:Promise<Manifest>|undefined;

@@ -1,4 +1,4 @@
-import {forbiddenUTurn} from './roadTurnRules';
+import {forbiddenRoadTurn,mergeRoadTurnRestrictions} from './roadTurnRules';
 import {specialistFallbackRoles} from './explorerRoles';
 import {energyPercent,energyRangeKm} from './energy';
 import {createLongPassengerRequest,passengerTripTypeForAttempt,sufficientPassengerRange} from './passengerJourneys';
@@ -347,7 +347,7 @@ function resumeMajorSearch(search:MajorSearch,g:RoadGraph,explored:Set<string>,r
    // Travel between discovery targets exclusively on discovered roads.
    if(!explored.has(edge.id))continue;
    // Do not reverse direction at a junction unless it is a dead-end.
-   if(forbiddenUTurn(g,state.incoming,state.node,edge.to,undefined,false))continue;
+   if(forbiddenRoadTurn(g,state.incoming,state.node,edge.to,undefined,false,edge.id,state.edgeId||undefined))continue;
    const cost=state.cost+edge.meters;
    const nextKey=edge.to+'|'+state.node;
    if(cost>=(search.best.get(nextKey)??Infinity))continue;
@@ -652,6 +652,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
   if(!graph||msg.revision!==activeRevision)return;
   if(msg.type==='addRoads'){
    for(const road of msg.roads){
+    mergeRoadTurnRestrictions(graph,road.turnRestrictions);
     if(road.coordinates?.length!==2||!Number.isFinite(road.length)||road.length<=0||seenRoadIds.has(road.id))continue;
     seenRoadIds.add(road.id);
     allRoads.add(road.id);

@@ -5,7 +5,8 @@ import {passengerCompatible,type PassengerKind} from './passengerProfiles';
 import {passengerPickupSatisfaction} from './taxiAdvancedMatching';
 import type {PassengerPlaceKind} from './passengerPlaces';
 import {explorerClassEligible} from './explorerRoles';
-import {forbiddenUTurn} from './roadTurnRules';
+import {forbiddenRoadTurn} from './roadTurnRules';
+import type {RoadTurnRestriction} from '../data/osmTurnRestrictions';
 import type {Company} from '../company';
 export type Point=[number,number];
 export type Taxi = {
@@ -207,7 +208,7 @@ export type CorporateEvent={id:string;gameTime:number;kind:'acquisition'|'format
 export type CorporateState={subsidiaries:CorporateSubsidiary[];loans:CorporateLoan[];events:CorporateEvent[];lastProcessedDay?:string;totalAcquisitionSpend:number;totalInterest:number;totalRevenue:number;totalExpenses:number;totalTaxes:number};
 export type FleetState={researchFerryPassengersTotal?:number;researchParkingHoursTotal?:number;researchHotelGuestsTotal?:number;researchServicesTotal?:number;researchConstructionTotal?:number;researchOtherRevenueTotal?:number;transportAnalytics?:import('./transportAnalytics').TransportAnalytics;financeJournal?:import('./financeJournal').FinanceJournal;autoDriverAssignment?:boolean;depotStarterExplorerGrants?:Record<string,boolean>;ferryRevenueByDay?:Record<string,number>;ferryOperatingCostByDay?:Record<string,number>;bankPartnerships?:import('./bankPartnerships').BankPartnership[];bankPartnershipPaid?:number;bankPartnershipPaidByDay?:Record<string,number>;bankPartnershipPaidByLenderByDay?:Record<string,Record<string,number>>;paidPassengerJobIds?:string[];creditDefaults?:number;creditMisses?:number;explorerExpansionApplied?:boolean;explorerExpansionVehiclesGranted?:boolean;corporate?:CorporateState;equity?:EquityState;accounting?:AccountingState;depotFinanceHistory?:DepotFinanceRecord[];depotUpgrades?:Record<string,DepotUpgradeState>;depotFacilityExpense?:number;financePaymentsMade?:number;leases?:LeaseContract[];leaseExpense?:number;bank?:BankSettings;wageMultiplier?:number;financeHistory?:FinancePeriod[];vehicleFinanceHistory?:VehicleFinancePeriod[];loans?:BusinessLoan[];upgrades?:EconomyUpgrade[];overheadExpense?:number;loanInterestExpense?:number;loanPrincipalPaid?:number;drivers?:DriverRecord[];taxis:Taxi[];revenue:number;completed:number;exploredEdgeIds?:string[];territoryEdgeIds?:string[];missionHistory?:MissionRecord[];fuelExpense?:number;maintenanceExpense?:number;distanceKm?:number;driverWages?:number;insuranceExpense?:number;serviceExpense?:number;explorationExpense?:number;transactions?:FinancialTransaction[]};
 export type FinancialTransaction={id:string;time:number;taxiId?:string;description:string;amount:number};
-export type RoadGraph={nodes:Map<string,Point>;edges:Map<string,{to:string;meters:number;id:string;speedKph:number;highway?:string;layer?:number;bridge?:boolean;tunnel?:boolean;level?:number;taxiOnly?:boolean}[]>;nodeKeys:string[]};
+export type RoadGraph={nodes:Map<string,Point>;edges:Map<string,{to:string;meters:number;id:string;speedKph:number;highway?:string;layer?:number;bridge?:boolean;tunnel?:boolean;level?:number;taxiOnly?:boolean}[]>;nodeKeys:string[];turnRestrictions?:Map<string,RoadTurnRestriction[]>};
 const key=(p:Point)=>`${p[0].toFixed(6)},${p[1].toFixed(6)}`;
 export const meters=(a:Point,b:Point)=>{const lat=(a[1]+b[1])*Math.PI/360;return Math.hypot((a[0]-b[0])*111320*Math.cos(lat),(a[1]-b[1])*111320)};
 // Road speeds are fixed by highway category; OSM maxspeed is deliberately ignored.
@@ -350,7 +351,7 @@ export function nearbyRoadNodes(graph:RoadGraph,point:Point,maxMeters=35,limit=8
 }
 // Turn-aware Dijkstra: the state includes the incoming road node. A shortest
 // path to an intersection must not erase another valid approach direction.
-function turnAwareRoute(graph:RoadGraph,from:string,to:string,allowed?:Set<string>,timed=false,incoming='',allowTaxiOnly=true,maxVisits=150000,heuristic=false):{path:Point[];edgeIds:string[];length:number}|null{
+function turnAwareRoute(graph:RoadGraph,from:string,to:string,allowed?:Set<string>,timed=false,incoming='',allowTaxiOnly=true,maxVisits=150000,heuristic=false,taxiMode=allowTaxiOnly):{path:Point[];edgeIds:string[];length:number}|null{
  if(!graph.nodes.has(from)||!graph.nodes.has(to))return null;
  if(from===to)return{path:[graph.nodes.get(from)!],edgeIds:[],length:0};
  type State={node:string;incoming:string;cost:number;parent:number;edgeId:string;priority:number};
@@ -360,14 +361,15 @@ function turnAwareRoute(graph:RoadGraph,from:string,to:string,allowed?:Set<strin
  const estimate=(node:string)=>heuristic&&timed?
   meters(graph.nodes.get(node)!,destination)/(200/3.6):0;
  const states:State[]=[{node:from,incoming,cost:0,parent:-1,edgeId:'',priority:estimate(from)}];
- const best=new Map<string,number>([[JSON.stringify([from,incoming]),0]]);
+ const turnKey=(node:string,previous:string,edgeId:string)=>JSON.stringify(graph.turnRestrictions?.has(node)?[node,previous,edgeId]:[node,previous]);
+ const best=new Map<string,number>([[turnKey(from,incoming,''),0]]);
  const heap:number[]=[0];
  const push=(id:number)=>{heap.push(id);let i=heap.length-1;while(i>0){const p=(i-1)>>1;if(states[heap[p]].priority<=states[id].priority)break;heap[i]=heap[p];i=p;}heap[i]=id;};
  const pop=():number|undefined=>{if(!heap.length)return undefined;const first=heap[0],last=heap.pop()!;if(heap.length){let i=0;while(2*i+1<heap.length){let c=2*i+1;if(c+1<heap.length&&states[heap[c+1]].priority<states[heap[c]].priority)c++;if(states[heap[c]].priority>=states[last].priority)break;heap[i]=heap[c];i=c;}heap[i]=last;}return first;};
  let finish=-1,visits=0;
  while(heap.length&&visits++<maxVisits){
   const id=pop()!,state=states[id];
-  if(state.cost!==(best.get(JSON.stringify([state.node,state.incoming]))??Infinity))continue;
+  if(state.cost!==(best.get(turnKey(state.node,state.incoming,state.edgeId))??Infinity))continue;
   if(state.node===to){finish=id;break;}
   const links=graph.edges.get(state.node)??[];
   // A U-turn is legal only when no alternative permitted outgoing road exists.
@@ -376,9 +378,9 @@ function turnAwareRoute(graph:RoadGraph,from:string,to:string,allowed?:Set<strin
    // Taxi-only roads are legal transit corridors, not discovered stops.
    if(allowed&&!allowed.has(edge.id)&&!(allowTaxiOnly&&edge.taxiOnly))continue;
    if(edge.taxiOnly&&!allowTaxiOnly)continue;
-   if(state.incoming&&forbiddenUTurn(graph,state.incoming,state.node,edge.to,allowed,allowTaxiOnly))continue;
+   if(state.incoming&&forbiddenRoadTurn(graph,state.incoming,state.node,edge.to,allowed,allowTaxiOnly,edge.id,state.edgeId||undefined,taxiMode))continue;
    const cost=state.cost+(timed?trafficTravelSeconds(edge.meters,edge.speedKph,trafficGameTime(),graph.nodes.get(state.node),edge.id):edge.meters);
-   const k=JSON.stringify([edge.to,state.node]);
+   const k=turnKey(edge.to,state.node,edge.id);
    if(cost>=(best.get(k)??Infinity))continue;
    best.set(k,cost);const next=states.length;
    states.push({node:edge.to,incoming:state.node,cost,parent:id,edgeId:edge.id,priority:cost+estimate(edge.to)});push(next);
@@ -530,14 +532,15 @@ export function routeToNearestTarget(
  if(!atNode.size){if(diagnostics)diagnostics.reason='no-valid-targets';return null;}
  type State={node:string;incoming:string;cost:number;parent:number;edgeId:string};
  const states:State[]=[{node:from,incoming,cost:0,parent:-1,edgeId:''}];
- const best=new Map<string,number>([[JSON.stringify([from,incoming]),0]]);
+ const turnKey=(node:string,previous:string,edgeId:string)=>JSON.stringify(graph.turnRestrictions?.has(node)?[node,previous,edgeId]:[node,previous]);
+ const best=new Map<string,number>([[turnKey(from,incoming,''),0]]);
  const heap:number[]=[0];
  const push=(id:number)=>{heap.push(id);let i=heap.length-1;while(i>0){const p=(i-1)>>1;if(states[heap[p]].cost<=states[id].cost)break;heap[i]=heap[p];i=p;}heap[i]=id;};
  const pop=():number|undefined=>{if(!heap.length)return undefined;const first=heap[0],last=heap.pop()!;if(heap.length){let i=0;while(2*i+1<heap.length){let c=2*i+1;if(c+1<heap.length&&states[heap[c+1]].cost<states[heap[c]].cost)c++;if(states[heap[c]].cost>=states[last].cost)break;heap[i]=heap[c];i=c;}heap[i]=last;}return first;};
  let finish=-1,selected=-1,selectedCost=Infinity,visits=0;
  while(heap.length&&visits++<maxVisits){
   const id=pop()!,state=states[id];
-  if(state.cost!==(best.get(JSON.stringify([state.node,state.incoming]))??Infinity))continue;
+  if(state.cost!==(best.get(turnKey(state.node,state.incoming,state.edgeId))??Infinity))continue;
   if(state.cost>selectedCost)break;
   for(const target of atNode.get(state.node)??[]){
    const total=state.cost+target.offset;
@@ -547,10 +550,10 @@ export function routeToNearestTarget(
   }
   for(const edge of graph.edges.get(state.node)??[]){
    if(edge.taxiOnly&&!allowTaxiOnly)continue;
-   if(state.incoming&&forbiddenUTurn(graph,state.incoming,state.node,edge.to,undefined,allowTaxiOnly))continue;
+   if(state.incoming&&forbiddenRoadTurn(graph,state.incoming,state.node,edge.to,undefined,allowTaxiOnly,edge.id,state.edgeId||undefined))continue;
    const cost=state.cost+edge.meters;
    if(cost>selectedCost)continue;
-   const k=JSON.stringify([edge.to,state.node]);
+   const k=turnKey(edge.to,state.node,edge.id);
    if(cost>=(best.get(k)??Infinity))continue;
    best.set(k,cost);
    const next=states.length;
@@ -733,8 +736,8 @@ export function createPassengerRequest(graph:RoadGraph,explored:Set<string>,_hq:
  }
  return null;
 }
-export function routeDiscovered(graph:RoadGraph,from:string,to:string,discovered:Set<string>,incoming='',allowTaxiOnly=true,maxVisits=150000):ReturnType<typeof route>{
- return turnAwareRoute(graph,from,to,discovered,true,incoming,allowTaxiOnly,maxVisits,maxVisits<150000);
+export function routeDiscovered(graph:RoadGraph,from:string,to:string,discovered:Set<string>,incoming='',allowTaxiOnly=true,maxVisits=150000,taxiMode=allowTaxiOnly):ReturnType<typeof route>{
+ return turnAwareRoute(graph,from,to,discovered,true,incoming,allowTaxiOnly,maxVisits,maxVisits<150000,taxiMode);
 }
 export function assignPassenger(taxi:Taxi,graph:RoadGraph,mission:PassengerRequest,discovered?:Set<string>,eligibleStops?:Set<string>):Taxi|null{
  if(taxi.status!=='IDLE'||!passengerCompatible(taxi,mission))return null;
@@ -976,7 +979,7 @@ export async function dispatchScout(
    if(taxi.kind==='explorer'&&_allowedRoads&&!_allowedRoads.has(edge.id))continue;
 
    const approach=node===start?incomingNode:previous.get(node)?.from;
-   if(approach&&forbiddenUTurn(graph,approach,node,edge.to,undefined,taxi.kind!=='explorer'))continue;
+   if(approach&&forbiddenRoadTurn(graph,approach,node,edge.to,undefined,taxi.kind!=='explorer',edge.id))continue;
    const isNew=(!regionalCandidates||regionalCandidates.has(edge.id))&&(!discoveryAllowed||discoveryAllowed.has(edge.id))&&!explored.has(edge.id)&&!reservedEdges.has(edge.id)&&!reservedTargets.has(edge.to);
    // Reach the frontier through actual connected graph edges; a transit road
    // does not become discovered merely because it was used to get here.
@@ -1063,7 +1066,7 @@ export async function dispatchScout(
     if(perimeterIds.has(candidate.id)||visitedBranches.has(candidate.id)||explored.has(candidate.id)||
        reservedEdges.has(candidate.id)||(discoveryAllowed&&!discoveryAllowed.has(candidate.id))||
        (_allowedRoads&&!_allowedRoads.has(candidate.id)))continue;
-    if(previousNode&&forbiddenUTurn(graph,previousNode,junction,candidate.to,_allowedRoads))continue;
+    if(previousNode&&forbiddenRoadTurn(graph,previousNode,junction,candidate.to,_allowedRoads,taxi.kind!=='explorer',candidate.id))continue;
     // Walk the connected branch and collect its tree edges. If it connects
     // back to another road on the block, it is not a dead-end branch.
     const parent=new Map<string,{from:string;id:string}>();
@@ -1145,7 +1148,8 @@ export async function dispatchScout(
    // truncate an otherwise contiguous corridor in the same road class.
    (!discoveryAllowed||discoveryAllowed.has(edge.id))&&!explored.has(edge.id)&&
    !reservedEdges.has(edge.id)&&!planned.has(edge.id)&&
-   !reservedTargets.has(edge.to)&&edge.meters>0&&edge.to!==previousNode
+   !reservedTargets.has(edge.to)&&edge.meters>0&&edge.to!==previousNode&&
+   (!previousNode||!forbiddenRoadTurn(graph,previousNode,cursor,edge.to,undefined,taxi.kind!=='explorer',edge.id,ids.at(-1)))
   );
   if(!links.length)break;
   links.sort((a,b)=>{
@@ -1200,8 +1204,9 @@ export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=
   if(t.distanceIntoLeg<=.01){
    const incoming=vehicleRoadApproach(graph,t);
    const next=directedRoadLeg(graph,t.edgeIds[t.leg]??'',a,b);
-   if(incoming&&next&&incoming.toNode===next.fromNode&&
-    forbiddenUTurn(graph,incoming.fromNode,incoming.toNode,next.toNode,undefined,!t.kind||t.kind==='taxi')){
+   const realId=/^\d+:\d+:\d+$/.test(t.edgeIds[t.leg]??'');
+   if((realId&&!next)||next&&incoming&&(incoming.toNode!==next.fromNode||
+    forbiddenRoadTurn(graph,incoming.fromNode,incoming.toNode,next.toNode,undefined,!t.kind||t.kind==='taxi',next.edgeId,incoming.edgeId))){
     t.speedKph=0;return {taxi:t,crossed,distanceMeters,blockedTurn:true};
    }
   }
@@ -1305,7 +1310,7 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
   const from=approach?.toNode??nearest(graph,t.position),to=nearest(graph,t.dropoff);
   const next=_discoveredRoads?routeDiscovered(graph,from,to,_discoveredRoads,
    approach?.toNode===from?approach.fromNode:'',false,
-   t.jobTripType==='regional'||t.jobTripType==='intercity'?100000:150000):
+   t.jobTripType==='regional'||t.jobTripType==='intercity'?100000:150000,true):
    route(graph,from,to,approach?.toNode===from?approach.fromNode:'');
   if(next&&next.path.length>1){
    const actualMeters=next.path.slice(1).reduce((sum,p,i)=>sum+meters(next.path[i],p),0);

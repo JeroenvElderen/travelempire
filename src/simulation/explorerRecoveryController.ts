@@ -2,7 +2,7 @@
  * Pure recovery decisions. No automatic teleporting, new road discovery,
  * heavy tow trucks, or cancellation of real operational/ferry travel.
  */
-import {forbiddenUTurn} from './roadTurnRules';
+import {forbiddenRoadTurn} from './roadTurnRules';
 import {meters,vehicleRoadApproach,type Point,type RoadGraph,type Taxi} from './taxi';
 
 type ActiveExplorer=Pick<Taxi,'kind'|'status'|'position'|'path'|'edgeIds'|'leg'|
@@ -148,9 +148,9 @@ export function evaluateExplorerRoute(
    if(possibleApproaches!==null){
     const matching=possibleApproaches.filter(a=>a.to===from);
     if(!matching.length)continue;
-    if(matching.every(a=>forbiddenUTurn(graph,a.from,from,to,undefined,false))){illegalTurn=true;continue;}
+    if(matching.every(a=>forbiddenRoadTurn(graph,a.from,from,to,undefined,false,id,vehicle.edgeIds[i-1]))){illegalTurn=true;continue;}
    }else if(initialApproach&&initialApproach.toNode===from&&vehicle.distanceIntoLeg<=.01&&
-    forbiddenUTurn(graph,initialApproach.fromNode,from,to,undefined,false)){illegalTurn=true;continue;}
+    forbiddenRoadTurn(graph,initialApproach.fromNode,from,to,undefined,false,id,initialApproach.edgeId)){illegalTurn=true;continue;}
    if(!nextApproaches.some(a=>a.from===from&&a.to===to))nextApproaches.push({from,to});
   }
   if(!nextApproaches.length)

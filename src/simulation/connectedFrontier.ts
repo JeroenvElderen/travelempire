@@ -1,4 +1,4 @@
-import {forbiddenUTurn,turnStateKey} from './roadTurnRules';
+import {explicitlyForbiddenTurn,forbiddenRoadTurn,turnStateKey} from './roadTurnRules';
 import {meters,type Point,type RoadGraph,type Taxi} from './taxi';
 import {estimateExplorerFrontierGain,scoreExplorerFrontier} from './explorerAutopilot';
 import type {ExplorerRoutePlan,ExplorerRouteDiagnostic} from './explorerRoadPlanner';
@@ -44,8 +44,8 @@ export function planConnectedFrontier(
  };
  push({node:start,incoming:incomingNode,cost:0,key:initialKey});
  const canReturn=(from:string,to:string,id:string)=>{
-  if((graph.edges.get(to)??[]).some(e=>e.id===id&&e.to===from&&e.meters>0&&!e.taxiOnly))return true;
-  if((graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0&&!e.taxiOnly&&!forbiddenUTurn(graph,from,to,e.to,undefined,false)))return true;
+  if((graph.edges.get(to)??[]).some(e=>e.id===id&&e.to===from&&e.meters>0&&!e.taxiOnly&&!explicitlyForbiddenTurn(graph,from,to,from,false,id,id)))return true;
+  if((graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0&&!e.taxiOnly&&!forbiddenRoadTurn(graph,from,to,e.to,undefined,false,e.id,id)))return true;
   // One-way corridors may only be entered when a legal exit reaches a
   // discovered road. The escape path is handled by the specialist planner.
   return false;
@@ -73,7 +73,7 @@ export function planConnectedFrontier(
   for(const edge of links){
    if(edge.meters<=0||edge.taxiOnly||explored.has(edge.id)||!eligible.has(edge.id)||
      reservedEdges.has(edge.id)||reservedNodes.has(edge.to))continue;
-   if(forbiddenUTurn(graph,item.incoming,item.node,edge.to,undefined,false))continue;
+   if(forbiddenRoadTurn(graph,item.incoming,item.node,edge.to,undefined,false,edge.id))continue;
    diagnostic.reachableClassEdges++;
    if(!canReturn(item.node,edge.to,edge.id)){
     diagnostic.unsafeOneWaySkipped++;continue;
@@ -95,7 +95,7 @@ export function planConnectedFrontier(
   }
   for(const edge of links){
    if(edge.meters<=0||edge.taxiOnly||!explored.has(edge.id))continue;
-   if(forbiddenUTurn(graph,item.incoming,item.node,edge.to,undefined,false))continue;
+   if(forbiddenRoadTurn(graph,item.incoming,item.node,edge.to,undefined,false,edge.id))continue;
    const next=item.cost+edge.meters,key=turnStateKey(edge.to,item.node);
    if(next>=(dist.get(key)??Infinity))continue;
    dist.set(key,next);
@@ -135,7 +135,8 @@ export function planConnectedFrontier(
  for(let n=0;n<24&&extraMeters<1800;n++){
   const next=(graph.edges.get(current)??[]).filter(e=>e.meters>0&&!e.taxiOnly&&
    eligible.has(e.id)&&!explored.has(e.id)&&!used.has(e.id)&&
-   !reservedEdges.has(e.id)&&!reservedNodes.has(e.to)&&e.to!==previous)
+   !reservedEdges.has(e.id)&&!reservedNodes.has(e.to)&&e.to!==previous&&
+   !forbiddenRoadTurn(graph,previous,current,e.to,undefined,false,e.id,ids.at(-1)))
    .map(e=>({e,angle:direction(previous,current,e.to)}))
    .filter(({e,angle})=>angle>=.72&&canReturn(current,e.to,e.id))
    .sort((a,b)=>b.angle-a.angle)[0]?.e;
