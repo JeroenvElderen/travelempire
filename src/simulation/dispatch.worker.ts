@@ -656,7 +656,8 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
     if(road.taxiOnly)taxiOnlyRoadIds.add(road.id);
     if(indexedExplored.has(road.id))rememberDiscoveredRole(road.highway);
     const role=road.taxiOnly?null:roadRole(road.highway??'');
-    if(role){let ids=byClass.get(role);if(!ids){ids=new Set();byClass.set(role,ids);}ids.add(road.id);classifiedRoads.add(road.id);}
+    if(!road.taxiOnly)classifiedRoads.add(road.id);
+    if(role){let ids=byClass.get(role);if(!ids){ids=new Set();byClass.set(role,ids);}ids.add(road.id);}
     const a=String(road.a),b=String(road.b);
     roadEndpoints.set(road.id,[a,b]);roadInsertionOrder.push(road.id);
     indexRegionalRoad(road.id,road.coordinates[0],road.coordinates[1]);
@@ -1346,29 +1347,8 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
   // At most one moving scout extends, while three idle scouts can start missions.
   const planningBudget=4;
   const planningPhase='continuous';
-   const discoveryRoads=(taxi:Taxi)=>{
-    const role=taxi.explorerRole;
-    // The existing classified-road index already holds every legal
-    // drivable type (and excludes taxi-only roads); avoid an extra
-    // nationwide Set allocation on memory-constrained iPhone Safari.
-    if(role==='balanced'||!role)return classifiedRoads;
-    if(role==='poi')return byClass.get('service')??new Set<string>();
-    if(role==='completion')return completionRoadsIndex;
-    // This index defines the specialist's PREFERRED class. The planner
-    // falls back to all classified drivable roads when necessary.
-    if(role==='highway'||role==='urban'||role==='primary'||role==='secondary'||role==='residential'){
-     const cached=roadClassCache.get(role);if(cached)return cached;
-     const roles=role==='highway'?['motorway','trunk']:
-      role==='primary'?['primary']:
-      role==='secondary'?['secondary','tertiary']:
-      role==='residential'?['residential','rural']:
-      ['tertiary','residential','rural','service'];
-     const combined=new Set<string>();
-     for(const key of roles)for(const id of byClass.get(key)??[])combined.add(id);
-     roadClassCache.set(role,combined);return combined;
-    }
-    return byClass.get(role??'')??new Set<string>();
-   };
+   // Every explorer uses the same non-taxi-only road inventory.
+   const discoveryRoads=(_taxi:Taxi)=>classifiedRoads;
   // A legacy saved explorer may remain auto-parked after it exhausted all
   // roads. Check one such vehicle per dispatch in the EXISTING worker, never
   // cloning Greece's OSM graph or waking an active scheduled rest. Proof is
@@ -2175,9 +2155,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|RouteRequest|Fuel
    // Give the local explorer the first opportunity to expand the purple
    // network. Once every role has received a turn, use fair oldest-first
    // scheduling so highway and POI planning do not starve other explorers.
-   const initialPriority=(t:Taxi)=>t.explorerRole==='residential'?0:
-    t.explorerRole==='secondary'?1:t.explorerRole==='primary'?2:
-    t.explorerRole==='highway'?3:4;
+   const initialPriority=(_t:Taxi)=>0;
    explorers.sort((a,b)=>{
     const aa=planningLastSent.get(a.id),bb=planningLastSent.get(b.id);
     if(aa===undefined&&bb===undefined)return initialPriority(a)-initialPriority(b);

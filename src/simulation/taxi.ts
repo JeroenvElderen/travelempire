@@ -870,7 +870,7 @@ export async function dispatchScout(
  let completionBest:{from:string;to:string;id:string;distance:number;inside:boolean;local:boolean}|null=null;
  let specialistBest:{from:string;to:string;id:string;distance:number;inside:boolean;local:boolean}|null=null;
  let specialistScore=Infinity;
- const specialist=taxi.explorerRole;
+ const specialist=taxi.kind==='explorer'?'balanced' as const:taxi.explorerRole;
  const balanced=taxi.kind==='explorer'&&(specialist==='balanced'||!specialist);
  const roadPriority=(h:string):number=>['motorway','motorway_link'].includes(h)?0:['trunk','trunk_link'].includes(h)?1:['primary','primary_link'].includes(h)?2:['secondary','secondary_link'].includes(h)?3:['tertiary','tertiary_link'].includes(h)?4:['residential','living_street','unclassified'].includes(h)?5:6;
  const forwardPenalty=(from:string,to:string):number=>{
@@ -1191,22 +1191,10 @@ export function tickTaxi(taxi:Taxi,graph:RoadGraph,seconds:number,_discoveredRoa
    poiRoadTravel?taxi.edgeIds:
    taxi.status==='EXPLORING'?(taxi.discoveryEdgeIds??[]):
    operationalDiscovery?taxi.edgeIds:[]):null;
-  // The motorway explorer may transit undiscovered roads of any class, but
-  // traversing them must never reveal them. Validate against the graph as well
-  // as the dispatch assignment, including routes restored from older saves.
-  const newlyDiscovered=eligible?advanced.crossed.filter(id=>{
-   if(!eligible.has(id))return false;
-   if(operationalDiscovery||taxi.explorerRole!=='motorway')return true;
-   // Only inspect edges actually crossed this tick, never scan the whole graph.
-   for(let leg=taxi.leg;leg<advanced.taxi.leg;leg++){
-    if(taxi.edgeIds[leg]!==id)continue;
-    const from=taxi.path[leg],to=taxi.path[leg+1];
-    if(!from||!to)continue;
-    const edge=graph.edges.get(key(from))?.find(e=>e.id===id&&e.to===key(to));
-    if(edge?.highway==='motorway'||edge?.highway==='motorway_link')return true;
-   }
-   return false;
-  }):[];
+  // Assignment eligibility is shared across explorer variants. No road-class
+  // condition is applied at traversal time (including legacy motorway IDs).
+  const newlyDiscovered=eligible&&!taxi.recoveryTransitOnly&&!taxi.ferryTrip?
+   advanced.crossed.filter(id=>eligible.has(id)):[];
  let t={...advanced.taxi,journeyEdges:[...(taxi.journeyEdges??[]),...newlyDiscovered],
   // Measure the actual passenger movement continuously; never freeze the
   // meter when a route exceeds its original estimated distance.

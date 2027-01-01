@@ -22,25 +22,26 @@ const network:FerryNetwork={version:1,ports:[
  routes:[{id:'sea-link',from:'mainland',to:'island',geometry:[a,[23.025,37],b],durationMinutes:50,source:'test'}]};
 const scout:Taxi={id:'x',kind:'explorer',explorerRole:'residential',name:'Test',driver:'Autonomous',position:a,status:'IDLE',path:[],edgeIds:[],leg:0,distanceIntoLeg:0,fare:0,completed:0};
 
-describe('explorer passenger ferry tickets and road hierarchy',()=>{
- it('allows the highest destination class to buy a ticket without owning the route',()=>{
+describe('all-road explorer passenger ferry tickets',()=>{
+ it('allows an explorer to buy a ticket without owning the route',()=>{
   const offer=choosePassengerFerry(scout,network,graph,new Set(['mainland-road']));
   expect(offer?.routeId).toBe('sea-link');
   expect(offer?.seedRoadId).toBe('island-residential');
   expect(offer?.ticketEuros).toBe(passengerFerryTicketEuros(50));
  });
- it('blocks lower-priority explorers until the highest road class is discovered',()=>{
-  expect(choosePassengerFerry({...scout,explorerRole:'service'},network,graph,new Set(['mainland-road']))).toBe(null);
-  const offer=choosePassengerFerry({...scout,explorerRole:'service'},network,graph,new Set(['mainland-road','island-residential']));
-  expect(offer?.toPortId).toBe('island');
-  expect(offer?.seedRoadId).toBeUndefined();
+ it('allows every explorer variant onto an undiscovered destination regardless of road class',()=>{
+  for(const role of ['service','highway','motorway','primary','secondary','poi','balanced'] as const){
+   const offer=choosePassengerFerry({...scout,explorerRole:role},network,graph,new Set(['mainland-road']));
+   expect(offer?.toPortId,role).toBe('island');
+   expect(offer?.seedRoadId,role).toBe('island-residential');
+  }
+  expect(choosePassengerFerry(scout,network,graph,new Set(['mainland-road','island-residential']))?.seedRoadId).toBeUndefined();
  });
  it('never boards from an undiscovered road',()=>{
   expect(choosePassengerFerry(scout,network,graph,new Set())).toBeNull();
  });
- it('refuses a destination without eligible undiscovered connected roads',()=>{
-  expect(choosePassengerFerry(scout,network,graph,new Set(['mainland-road','island-residential']))).toBeNull();
-  expect(choosePassengerFerry({...scout,explorerRole:'motorway'},network,graph,new Set(['mainland-road']))).toBeNull();
+ it('refuses a destination where all connected drivable roads have been discovered',()=>{
+  expect(choosePassengerFerry(scout,network,graph,new Set(['mainland-road','island-residential','island-service']))).toBeNull();
  });
  it('does not revisit a completed island',()=>{
   expect(choosePassengerFerry({...scout,ferryVisitedPorts:['island']},network,graph,new Set(['mainland-road']))).toBeNull();

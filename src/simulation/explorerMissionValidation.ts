@@ -62,7 +62,7 @@ export function validateExplorerMission(
   }
   const at=graph.nodes.get(cursor);
   if(!at||meters(at,mission.path[i])>2)return fail('route-node-disconnected');
-  const directed=(graph.edges.get(cursor)??[]).find(e=>e.id===id&&e.meters>0&&
+  const directed=(graph.edges.get(cursor)??[]).find(e=>e.id===id&&e.meters>0&&!e.taxiOnly&&
    !!graph.nodes.get(e.to)&&meters(graph.nodes.get(e.to)!,mission.path[i+1])<=2);
   if(!directed)return fail('road-direction-or-layer-disconnected');
   cursor=directed.to;

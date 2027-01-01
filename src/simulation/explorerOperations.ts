@@ -103,7 +103,7 @@ export function reasonForExplorer(raw:string|null|undefined):string{
  if(raw.startsWith('no-purple'))return 'No discovered start road is loaded near this explorer';
  if(raw.startsWith('legacy-candidate-rejected'))return 'Rejected an unsafe candidate route; searching for another';
  if(raw.startsWith('future-route-trimmed'))return 'Continuing a legal route while the next segment is replanned';
- if(raw.startsWith('waiting-for-connected'))return 'Waiting for the required road class to connect';
+ if(raw.startsWith('waiting-for-connected'))return 'Waiting for a connected drivable road';
  if(raw.startsWith('stranded-no-legal-directed'))return 'No legal return route is currently loaded';
  if(raw.startsWith('directed-component-recovery'))return 'Returning to connected roads';
  if(raw.startsWith('poi-cooldown'))return 'Harbour search will retry shortly';

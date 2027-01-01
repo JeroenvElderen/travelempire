@@ -24,31 +24,21 @@ add('Y','X','distant-highway','motorway');
 const access=(connected:string[],purple:string[],poi:string[]=[])=>unlockedSpecialistRoles(
  graph,new Set(connected),new Set(purple),new Set(poi));
 
-describe('strict connected specialist road-class activation',()=>{
- it('does not release the Highway Explorer from the purple parking-road seed',()=>{
-  const roles=access(['A','B'],['seed-service']);
-  expect(specialistCanDepart({kind:'explorer',explorerRole:'highway'},roles)).toBe(false);
-  expect(specialistCanDepart({kind:'explorer',explorerRole:'primary'},roles)).toBe(false);
-  expect(specialistCanDepart({kind:'explorer',explorerRole:'secondary'},roles)).toBe(false);
-  expect(specialistCanDepart({kind:'explorer',explorerRole:'poi'},roles)).toBe(true);
-  expect(specialistCanDepart({kind:'explorer',explorerRole:'residential'},roles)).toBe(true);
+describe('all-road explorer departure eligibility',()=>{
+ it('every explorer can depart from the same real discovered parking road',()=>{
+  const unlocked=access(['A','B'],['seed-service']);
+  for(const role of ['highway','primary','secondary','residential','poi'] as const){
+   expect(unlocked.has(role)).toBe(true);
+   expect(specialistCanDepart({kind:'explorer',explorerRole:role},unlocked)).toBe(true);
+  }
  });
- it('unlocks the highway once local discovery connects purple to a motorway junction',()=>{
-  const roles=access(['A','B','C'],['seed-service','local-next']);
-  expect(roles.has('highway')).toBe(true);
+ it('does not mark a disconnected component as a discovered departure network',()=>{
+  expect(access(['X','Y'],['seed-service']).size).toBe(0);
  });
- it('does not unlock a motorway that is in an unrelated distant component',()=>{
-  const roles=access(['A','B'],['seed-service','distant-highway']);
-  expect(roles.has('highway')).toBe(false);
- });
- it('tracks indexed harbour access while allowing the POI explorer to plan its own corridor',()=>{
-  expect(access(['A','B'],['seed-service'],['distant-highway']).has('poi')).toBe(false);
-  expect(access(['A','B'],['seed-service'],['local-next']).has('poi')).toBe(true);
- });
- it('does not allow a specialist if the purple network is empty',()=>{
+ it('does not unlock any road data if the purple network is empty',()=>{
   expect(access([],[]).size).toBe(0);
  });
- it('never restricts passenger taxis using the specialist role lock',()=>{
+ it('does not block a passenger taxi',()=>{
   expect(specialistCanDepart({kind:'taxi',explorerRole:'highway'},new Set())).toBe(true);
  });
 });

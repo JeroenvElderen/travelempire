@@ -3,7 +3,6 @@ import {resolvePurpleExplorerStart,prependPurpleStart} from './explorerStart';
 import {planSpecialistMission} from './explorerPlanCore';
 import {validateExplorerMission} from './explorerMissionValidation';
 import type {RoadSegment} from '../data/roadTiles';
-import {explorerClassEligible} from './explorerRoles';
 
 type Init={type:'init';revision:number};
 type Roads={type:'addRoads';revision:number;roads:RoadSegment[]};
@@ -16,7 +15,6 @@ let revision=0;
 let graph:RoadGraph={nodes:new Map(),edges:new Map(),nodeKeys:[]};
 const known=new Set<string>();
 const allExplorableRoads=new Set<string>();
-const roadClasses=new Map<string,Set<string>>();
 const roadEndpoints=new Map<string,[string,string]>();
 const ROAD_CELL=0.02;
 const localRoads=new Map<string,Set<string>>();
@@ -29,16 +27,7 @@ function nearbyRoads(point:Point):Set<string>{
  return nearby;
 }
 let roadCount=0;
-const roleAllowed=(role:Taxi['explorerRole']):Set<string>=>{
- if(role==='poi')return roadClasses.get('poi')??new Set<string>();
- if(!role||role==='balanced')return allExplorableRoads;
- let result=roadClasses.get(role);
- if(result)return result;
- result=new Set<string>();
- // Road-class index is updated incrementally as batches arrive.
- roadClasses.set(role,result);
- return result;
-};
+const roleAllowed=(_role:Taxi['explorerRole']):Set<string>=>allExplorableRoads;
 function addRoads(roads:RoadSegment[]):void{
  for(const road of roads){
   if(known.has(road.id)||road.coordinates?.length!==2||!Number.isFinite(road.length)||road.length<=0)continue;
@@ -58,17 +47,12 @@ function addRoads(roads:RoadSegment[]):void{
   if(!graph.nodes.has(b)){graph.nodes.set(b,road.coordinates[1]);graph.nodeKeys.push(b);}
   const add=(from:string,to:string)=>{
    const edges=graph.edges.get(from)??[];
-   edges.push({id:road.id,to,meters:road.length,speedKph:road.speed,highway:road.highway,layer:road.layer,bridge:road.bridge,tunnel:road.tunnel,level:road.level});
+   edges.push({id:road.id,to,meters:road.length,speedKph:road.speed,highway:road.highway,layer:road.layer,bridge:road.bridge,tunnel:road.tunnel,level:road.level,taxiOnly:road.taxiOnly});
    graph.edges.set(from,edges);
   };
   if(road.oneway!==-1)add(a,b);
   if(road.oneway!==1)add(b,a);
-  const roles:Taxi['explorerRole'][]=['highway','primary','secondary','residential','poi'];
-  for(const role of roles)if(!road.taxiOnly&&explorerClassEligible(role,road.highway)){
-   let set=roadClasses.get(role!);
-   if(!set){set=new Set();roadClasses.set(role!,set);}
-   set.add(road.id);
-  }
+
  }
 }
 self.onmessage=async(event:MessageEvent<Message>)=>{
@@ -76,7 +60,7 @@ self.onmessage=async(event:MessageEvent<Message>)=>{
  if(msg.type==='init'){
   revision=msg.revision;
   graph={nodes:new Map(),edges:new Map(),nodeKeys:[]};
-  known.clear();allExplorableRoads.clear();roadClasses.clear();roadEndpoints.clear();localRoads.clear();roadCount=0;
+  known.clear();allExplorableRoads.clear();roadEndpoints.clear();localRoads.clear();roadCount=0;
   self.postMessage({type:'ready',revision,roadCount});return;
  }
  if(msg.revision!==revision)return;
@@ -98,8 +82,7 @@ self.onmessage=async(event:MessageEvent<Message>)=>{
  try{
   const reserved=new Set(msg.reservedRoads),reservedDest=new Set(msg.reservedDestinations);
   const role=msg.vehicle.explorerRole;
-  // Shared with iPhone: priority class first, then any safe drivable road
-  // when no useful priority mission was found in the bounded search.
+  // Shared with iPhone: all legal drivable roads in one search.
   const decision=planSpecialistMission(graph,currentNode,explored,role,
    tier=>roleAllowed(tier),reserved,reservedDest,{fallbackAllowed:true});
   const candidate=decision.route;

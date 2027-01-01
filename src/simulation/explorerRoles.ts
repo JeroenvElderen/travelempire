@@ -4,36 +4,19 @@ export type SpecialistExplorerRole='highway'|'primary'|'secondary'|'residential'
 export const SPECIALIST_EXPLORERS:ReadonlyArray<{
  role:SpecialistExplorerRole;name:string;description:string;
 }>=[
- {role:'highway',name:'Highway Explorer',description:'Prioritises motorways and trunk roads; can discover all drivable roads'},
- {role:'primary',name:'Primary Explorer',description:'Prioritises primary roads; can discover all drivable roads'},
- {role:'secondary',name:'Secondary Explorer',description:'Prioritises secondary and tertiary roads; can discover all drivable roads'},
- {role:'residential',name:'Local Street Explorer',description:'Prioritises local streets; can discover all drivable roads'},
- {role:'poi',name:'Service Explorer',description:'Prioritises service and harbour access; can discover all drivable roads'},
+ {role:'highway',name:'Highway Explorer',description:'Discovers all legal drivable roads; no road-class restrictions'},
+ {role:'primary',name:'Primary Explorer',description:'Discovers all legal drivable roads; no road-class restrictions'},
+ {role:'secondary',name:'Secondary Explorer',description:'Discovers all legal drivable roads; no road-class restrictions'},
+ {role:'residential',name:'Local Street Explorer',description:'Discovers all legal drivable roads; no road-class restrictions'},
+ {role:'poi',name:'Service Explorer',description:'Discovers all legal drivable roads; no road-class restrictions'},
 ];
 
-export const explorerClassEligible=(role:Taxi['explorerRole'],highway?:string):boolean=>{
- const h=highway??'';
- switch(role){
- case 'highway':return ['motorway','motorway_link','trunk','trunk_link'].includes(h);
- case 'primary':return ['primary','primary_link'].includes(h);
- case 'secondary':return ['secondary','secondary_link','tertiary','tertiary_link'].includes(h);
- case 'residential':return ['residential','living_street','unclassified','road','track'].includes(h);
- case 'poi':return h==='service'; // Preserve saved role ID; specialize in service roads.
- default:return true;
- }
-};
+// The role is a legacy vehicle identity/appearance, not a road permission.
+const drivable=new Set(['motorway','motorway_link','trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','residential','living_street','unclassified','road','track','service','rural']);
+export const explorerClassEligible=(_role:Taxi['explorerRole'],highway?:string):boolean=>
+ !highway||drivable.has(highway);
 export const specialistLabel=(role:Taxi['explorerRole'])=>
  SPECIALIST_EXPLORERS.find(v=>v.role===role)?.name??'Explorer';
 
-/** Road class is a *priority*, not a discovery restriction.
- * A specialist first searches its preferred class; when it cannot find
- * a useful connected mission it may fall back to any other drivable road.
- * 'balanced' is the all-class search tier, not a new vehicle role.
- */
-export const specialistFallbackRoles=(role:Taxi['explorerRole']):Taxi['explorerRole'][]=>{
- switch(role){
- case 'highway':case 'primary':case 'secondary':case 'residential':case 'poi':
-  return [role,'balanced'];
- default:return [];
- }
-};
+/** All existing and future road explorers use the same all-road tier. */
+export const specialistFallbackRoles=(_role:Taxi['explorerRole']):Taxi['explorerRole'][]=>['balanced'];

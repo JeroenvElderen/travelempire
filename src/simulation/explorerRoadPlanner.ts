@@ -55,10 +55,10 @@ export function planReachableExplorerRoad(
  const safeExit=(from:string,to:string,id:string,requirePurple=false):EscapeStep[]|null=>{
   const cacheKey=from+'|'+to+'|'+id+'|'+requirePurple;
   if(escapes.has(cacheKey))return escapes.get(cacheKey)!;
-  const reverse=(graph.edges.get(to)??[]).some(e=>e.to===from&&e.id===id&&e.meters>0);
+  const reverse=(graph.edges.get(to)??[]).some(e=>e.to===from&&e.id===id&&e.meters>0&&!e.taxiOnly);
   if(reverse&&!requirePurple){escapes.set(cacheKey,[]);return [];}
   // Already at a purple road junction, hence an existing connected exit.
-  if(!requirePurple&&(graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0)){
+  if(!requirePurple&&(graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0&&!e.taxiOnly)){
    escapes.set(cacheKey,[]);return [];
   }
   const visited=new Set([to]),parents=new Map<string,EscapeStep>();
@@ -69,7 +69,7 @@ export function planReachableExplorerRoad(
    visitedCount++;
    const node=queue[i];
    for(const edge of graph.edges.get(node)??[]){
-    if(edge.meters<=0)continue;
+    if(edge.meters<=0||edge.taxiOnly)continue;
     const purple=explored.has(edge.id);
     // Discovery class restrictions do not apply to a *legal escape*.
     // Do not traverse another explorer's reserved discovery target.
@@ -123,7 +123,7 @@ export function planReachableExplorerRoad(
   // An undiscovered road can be entered ONLY at a junction reached by
   // driving a discovered road. Class filtering applies to discovery, not transit.
   for(const edge of links){
-   if(edge.meters<=0||!eligible.has(edge.id)||explored.has(edge.id)||
+   if(edge.meters<=0||edge.taxiOnly||!eligible.has(edge.id)||explored.has(edge.id)||
       reservedRoads.has(edge.id)||reservedTargets.has(edge.to))continue;
    diag.reachableClassEdges++;
    if(!safeRoad(current.node,edge.to,edge.id))continue;
@@ -131,7 +131,7 @@ export function planReachableExplorerRoad(
   }
   if(winner)break;
   for(const edge of links){
-   if(edge.meters<=0)continue;
+   if(edge.meters<=0||edge.taxiOnly)continue;
    const purple=explored.has(edge.id);
    // A vehicle cannot cross any red road to reach its first eligible
    // discovery. It may transfer as far as necessary along existing purple.
@@ -198,7 +198,7 @@ export function planReachableExplorerRoad(
  };
  for(let i=0;i<30&&meters<2200;i++){
   const forwards=(graph.edges.get(cursor)??[]).filter(e=>
-   e.meters>0&&eligible.has(e.id)&&!explored.has(e.id)&&
+   e.meters>0&&!e.taxiOnly&&eligible.has(e.id)&&!explored.has(e.id)&&
    !used.has(e.id)&&!reservedRoads.has(e.id)&&
    !reservedTargets.has(e.to)&&e.to!==previous)
     .map(e=>({e,cos:angle(previous,cursor,e.to)}))
@@ -216,7 +216,7 @@ export function planReachableExplorerRoad(
  // Reversing the final two-way segment is insufficient if a one-way edge
  // earlier in the corridor prevents returning to purple.
  const irreversibleDiscovery=ids.some((id,i)=>!explored.has(id)&&
-  !(graph.edges.get(keys[i+1])??[]).some(e=>e.id===id&&e.to===keys[i]&&e.meters>0));
+  !(graph.edges.get(keys[i+1])??[]).some(e=>e.id===id&&e.to===keys[i]&&e.meters>0&&!e.taxiOnly));
  const exit=lastFrom&&lastTo&&lastId?
   safeExit(lastFrom,lastTo,lastId,irreversibleDiscovery):[];
  if(exit===null)return {route:null,diagnostic:{...diag,reason:escapeSearchBudgetHit?'escape-search-node-budget':'one-way-no-legal-exit'}};

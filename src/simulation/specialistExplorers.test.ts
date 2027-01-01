@@ -22,17 +22,12 @@ describe('five specialist explorers',()=>{
   expect(SPECIALIST_EXPLORERS.map(e=>e.role)).toEqual([
    'highway','primary','secondary','residential','poi']);
  });
- it('assigns mutually separated road classes',()=>{
-  expect(explorerClassEligible('highway','motorway_link')).toBe(true);
-  expect(explorerClassEligible('highway','primary')).toBe(false);
-  expect(explorerClassEligible('primary','primary_link')).toBe(true);
-  expect(explorerClassEligible('primary','secondary')).toBe(false);
-  expect(explorerClassEligible('secondary','tertiary')).toBe(true);
-  expect(explorerClassEligible('secondary','residential')).toBe(false);
-  // Service roads belong to the dedicated Service Explorer ('poi').
-  expect(explorerClassEligible('residential','service')).toBe(false);
-  expect(explorerClassEligible('poi','service')).toBe(true);
-  expect(explorerClassEligible('residential','primary')).toBe(false);
+ it('all modern and legacy explorer identities can discover every drivable road class',()=>{
+  for(const role of ['highway','primary','secondary','residential','poi','motorway','balanced',undefined] as const){
+   for(const road of ['motorway','motorway_link','primary','secondary','tertiary','residential','living_street','service','track','road'])
+    expect(explorerClassEligible(role,road),role+' '+road).toBe(true);
+   expect(explorerClassEligible(role,'footway')).toBe(false);
+  }
  });
  it('does not start exploration near HQ without a purple road',async()=>{
   const result=await dispatchScout(scout('primary'),graph,new Set(),
@@ -40,8 +35,8 @@ describe('five specialist explorers',()=>{
   expect(result.status).toBe('IDLE');
   expect(result.edgeIds).toHaveLength(0);
  });
- it('can depart from an actual purple segment to discover its class',async()=>{
-  const result=await dispatchScout(scout('primary'),graph,new Set(['ab']),
+ it('can depart from a real purple segment and discover another road type',async()=>{
+  const result=await dispatchScout(scout('highway'),graph,new Set(['ab']),
    nodes.get('B')!,new Set(),new Set(),
    undefined,undefined,new Set(['bc']));
   expect(result.status).toBe('EXPLORING');
@@ -77,13 +72,9 @@ describe('explorer operational discovery',()=>{
  });
 });
 
-describe('specialist priority fallback',()=>{
- it('all five explorers prefer their own class, then can discover any drivable class',()=>{
-  for(const role of ['highway','primary','secondary','residential','poi'] as const)
-   expect(specialistFallbackRoles(role)).toEqual([role,'balanced']);
- });
- it('legacy vehicles without a specialist retain their compatibility role',()=>{
-  expect(specialistFallbackRoles('motorway')).toEqual([]);
-  expect(specialistFallbackRoles(undefined)).toEqual([]);
+describe('all explorer identities use the same search tier',()=>{
+ it('uses the unrestricted road tier for modern and legacy explorers',()=>{
+  for(const role of ['highway','primary','secondary','residential','poi','motorway','balanced',undefined] as const)
+   expect(specialistFallbackRoles(role)).toEqual(['balanced']);
  });
 });

@@ -2,8 +2,8 @@ import {meters,type Point,type RoadGraph,type Taxi} from './taxi';
 import {estimateExplorerFrontierGain,scoreExplorerFrontier} from './explorerAutopilot';
 import type {ExplorerRoutePlan,ExplorerRouteDiagnostic} from './explorerRoadPlanner';
 
-/** Shared, directed frontier search. All specialists TRANSIT on discovered
- * roads, but only their eligible class is ever added to discoveryEdgeIds.
+/** Shared, directed frontier search. All explorers transit on discovered
+ * roads and can discover every eligible legal road.
  * Graph nodes, not visual line crossings, establish connectivity.
  *
  * This planner is independent of the geographic tile containing the scout:
@@ -42,8 +42,8 @@ export function planConnectedFrontier(
  };
  push({node:start,cost:0});
  const canReturn=(from:string,to:string,id:string)=>{
-  if((graph.edges.get(to)??[]).some(e=>e.id===id&&e.to===from&&e.meters>0))return true;
-  if((graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0))return true;
+  if((graph.edges.get(to)??[]).some(e=>e.id===id&&e.to===from&&e.meters>0&&!e.taxiOnly))return true;
+  if((graph.edges.get(to)??[]).some(e=>explored.has(e.id)&&e.meters>0&&!e.taxiOnly))return true;
   // One-way corridors may only be entered when a legal exit reaches a
   // discovered road. The escape path is handled by the specialist planner.
   return false;
@@ -69,7 +69,7 @@ export function planConnectedFrontier(
   diagnostic.visitedPurpleNodes++;
   const links=graph.edges.get(item.node)??[];
   for(const edge of links){
-   if(edge.meters<=0||explored.has(edge.id)||!eligible.has(edge.id)||
+   if(edge.meters<=0||edge.taxiOnly||explored.has(edge.id)||!eligible.has(edge.id)||
      reservedEdges.has(edge.id)||reservedNodes.has(edge.to))continue;
    diagnostic.reachableClassEdges++;
    if(!canReturn(item.node,edge.to,edge.id)){
@@ -91,7 +91,7 @@ export function planConnectedFrontier(
    }
   }
   for(const edge of links){
-   if(edge.meters<=0||!explored.has(edge.id))continue;
+   if(edge.meters<=0||edge.taxiOnly||!explored.has(edge.id))continue;
    const next=item.cost+edge.meters;
    if(next>=(dist.get(edge.to)??Infinity))continue;
    dist.set(edge.to,next);
@@ -129,7 +129,7 @@ export function planConnectedFrontier(
  };
  let current=selected.to,previous=selected.from,extraMeters=0;
  for(let n=0;n<24&&extraMeters<1800;n++){
-  const next=(graph.edges.get(current)??[]).filter(e=>e.meters>0&&
+  const next=(graph.edges.get(current)??[]).filter(e=>e.meters>0&&!e.taxiOnly&&
    eligible.has(e.id)&&!explored.has(e.id)&&!used.has(e.id)&&
    !reservedEdges.has(e.id)&&!reservedNodes.has(e.to)&&e.to!==previous)
    .map(e=>({e,angle:direction(previous,current,e.to)}))

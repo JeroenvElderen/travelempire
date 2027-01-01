@@ -37,70 +37,32 @@ describe('iPhone shared-planner admission for existing saved explorers',()=>{
   for(const role of ['highway','primary','secondary','residential','poi'] as const)
    expect(usesAutopilotRoutePlanner(role)).toBe(true);
  });
- it('allows legacy-only role aliases to use the compatibility path',()=>{
+ it('uses the shared planner for every legacy role too',()=>{
   for(const role of ['motorway','trunk','balanced',undefined] as const)
-   expect(usesAutopilotRoutePlanner(role)).toBe(false);
+   expect(usesAutopilotRoutePlanner(role)).toBe(true);
  });
 });
 
 describe('Explorer Autopilot 2.0 Phase 1: identical specialist planning rules',()=>{
- it('may keep exploring nearby roads when the preferred-class search hits its budget',()=>{
-  const {graph,classes,discovered}=make();
-  const pending=planSpecialistMission(graph,'A',discovered,'highway',classes,
-   new Set(),new Set(),{fallbackAllowed:true,maxVisits:1});
-  expect(pending.state).toBe('planned');
-  expect(pending.tier).toBe('balanced');
-  expect(pending.reason).toBe('planned-other-class');
-  expect(pending.route?.discoveryEdgeIds).toContain('local-ar');
+ it('uses the same nearby frontier regardless of the saved vehicle identity',()=>{
+  for(const role of ['highway','primary','secondary','residential','poi','motorway','balanced',undefined] as const){
+   const {graph,classes,discovered}=make();
+   const plan=planSpecialistMission(graph,'A',discovered,role,classes,
+    new Set(),new Set(),{fallbackAllowed:true,maxVisits:100});
+   expect(plan.state,role).toBe('planned');
+   expect(plan.tier,role).toBe('balanced');
+   expect(plan.route?.discoveryEdgeIds,role).toContain('local-ar');
+  }
  });
- it('finds the preferred road over the full purple component before lower classes',()=>{
+ it('finds other road types without running a preferred-class search',()=>{
   const {graph,classes,discovered}=make();
-  const plan=planSpecialistMission(graph,'A',discovered,'highway',classes,
-   new Set(),new Set(),{fallbackAllowed:true,maxVisits:100});
+  const requested:Taxi['explorerRole'][]=[];
+  const plan=planSpecialistMission(graph,'A',discovered,'highway',tier=>{
+   requested.push(tier);return classes(tier);
+  },new Set(),new Set(),{fallbackAllowed:false,maxVisits:100});
+  expect(requested).toEqual(['balanced']);
   expect(plan.state).toBe('planned');
-  expect(plan.tier).toBe('highway');
-  expect(plan.route?.discoveryEdgeIds).toContain('highway-cd');
-  expect(plan.route?.discoveryEdgeIds).not.toContain('local-ar');
- });
- it('uses any other drivable class when preferred roads are unavailable',()=>{
-  const {graph,classes,discovered}=make();
-  graph.edges.set('C',graph.edges.get('C')!.filter(e=>e.id!=='highway-cd'));
-  graph.edges.set('D',graph.edges.get('D')!.filter(e=>e.id!=='highway-cd'));
-  const plan=planSpecialistMission(graph,'A',discovered,'highway',classes,
-   new Set(),new Set(),{fallbackAllowed:true,maxVisits:100});
-  expect(plan.state).toBe('planned');
-  expect(plan.tier).toBe('balanced');
   expect(plan.route?.discoveryEdgeIds).toContain('local-ar');
- });
- it('keeps priority when present and falls back to nearby roads on iPhone',()=>{
-  const {graph,classes,discovered}=make();
-  const pending=planSpecialistMission(graph,'A',discovered,'highway',classes,
-   new Set(),new Set(),{fallbackAllowed:false,maxVisits:100});
-  // Preferred road is reachable by the connected planner, so it remains
-  // immediately available even while the expensive fallback is throttled.
-  expect(pending.state).toBe('planned');
-  const opportunistic=planSpecialistMission(graph,'A',discovered,'poi',classes,
-   new Set(),new Set(),{fallbackAllowed:false,maxVisits:100});
-  expect(opportunistic.state).toBe('planned');
-  expect(opportunistic.reason).toBe('planned-other-class');
-  expect(opportunistic.tier).toBe('balanced');
-  expect(opportunistic.route?.discoveryEdgeIds).toContain('local-ar');
- });
- it('Service Explorer prioritises reachable service roads before other types',()=>{
-  const {graph,classes,discovered}=make();
-  const add=(from:string,to:string,id:string,highway:string)=>{
-   const edges=graph.edges.get(from)??[];
-   edges.push({id,to,meters:111,speedKph:25,highway});
-   graph.edges.set(from,edges);
-  };
-  add('A','R','service-road','service');add('R','A','service-road','service');
-  const plan=planSpecialistMission(graph,'A',discovered,'poi',classes,
-   new Set(),new Set(),{fallbackAllowed:true,maxVisits:100});
-  expect(plan.state).toBe('planned');
-  expect(plan.tier).toBe('poi');
-  expect(plan.route?.discoveryEdgeIds).toEqual(['service-road']);
-  expect(explorerClassEligible('poi','residential')).toBe(false);
-  expect(explorerClassEligible('poi','service')).toBe(true);
  });
  it('all five roles can discover a non-priority road without changing their saved role',()=>{
   for(const role of ['highway','primary','secondary','residential','poi'] as const){
@@ -120,7 +82,7 @@ describe('Explorer Autopilot 2.0 Phase 1: identical specialist planning rules',(
     new Set(),new Set(),{maxVisits:100});
    expect(mission.state,role).toBe('planned');
    expect(mission.route?.discoveryEdgeIds,role).toContain('free-service');
-   expect(mission.tier,role).toBe(role==='poi'?'poi':'balanced');
+   expect(mission.tier,role).toBe('balanced');
   }
  });
  it('never includes taxi-only roads in all-class fallback',()=>{
@@ -173,10 +135,10 @@ describe('Explorer Autopilot 2.0 Phase 1: directed mission validation',()=>{
    v.classes('highway'),new Set(),new Set());
   expect(check).toEqual({ok:false,reason:'road-direction-or-layer-disconnected'});
  });
- it('rejects unreserved lower-class discovery and duplicate frontier claims',()=>{
+ it('rejects unassigned discovery and duplicate frontier claims',()=>{
   const v=good();
   expect(validateExplorerMission(v.graph,v.mission,A,v.start,v.discovered,
-   v.classes('residential'),new Set(),new Set())).toEqual({
+   new Set<string>(),new Set(),new Set())).toEqual({
     ok:false,reason:'reserved-or-wrong-class-discovery'});
   expect(validateExplorerMission(v.graph,v.mission,A,v.start,v.discovered,
    v.classes('highway'),new Set(['highway-cd']),new Set())).toEqual({
