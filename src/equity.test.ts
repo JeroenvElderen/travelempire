@@ -36,4 +36,15 @@ describe('shareholder finance',()=>{
   expect(second).toBe(first);
   expect(first.valuationHistory).toHaveLength(1);
  });
+ it('keeps the existing daily snapshot even if a new valuation is calculated, then records the next day',()=>{
+  const day=Date.UTC(2026,10,1);
+  const valuation=valueCompany(company,fleet,day);
+  const first=recordValuation(undefined,valuation,day);
+  const updated={...valuation,value:valuation.value+1000};
+  expect(recordValuation(first,updated,day+3600000)).toBe(first);
+  const second=recordValuation(first,updated,day+86400000);
+  expect(second).not.toBe(first);
+  expect(first.valuationHistory).toHaveLength(1);
+  expect(second.valuationHistory.map(point=>point.value)).toEqual([valuation.value,updated.value]);
+ });
 });

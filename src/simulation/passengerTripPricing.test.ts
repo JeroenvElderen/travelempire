@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {createPassengerRequest,passengerPairKey,pricedPassengerFare,tickTaxi,
+import {advanceTaxi,createPassengerRequest,passengerPairKey,pricedPassengerFare,tickTaxi,
  type Point,type RoadGraph,type Taxi} from './taxi';
 
 const A:Point=[23.9,37.9], B:Point=[23.903,37.9], C:Point=[23.905,37.9];
@@ -35,6 +35,36 @@ describe('actual-distance fare and repeated passenger routes',()=>{
   expect(arrived.earned).toBe(pickedUp.taxi.fare);
   expect(arrived.taxi.status).toBe('IDLE');
   expect(arrived.taxi.activeJobId).toBeUndefined();
+ });
+ it('integrates a longer elapsed interval just like several shorter steps on the same route',()=>{
+  const at=Date.UTC(2026,10,1,1);
+  const taxi:Taxi={id:'time-budget',kind:'taxi',name:'Taxi',driver:'Driver',position:A,
+   status:'TO_PICKUP',path:[A,B,C],edgeIds:['ab','bc'],leg:0,distanceIntoLeg:0,
+   pickup:C,fare:0,completed:0};
+  const once=advanceTaxi(taxi,graph,45,at);
+  let vehicle=taxi,distance=0;
+  const crossed:string[]=[];
+  for(let i=0;i<9;i++){
+   const step=advanceTaxi(vehicle,graph,5,at);
+   vehicle=step.taxi;distance+=step.distanceMeters;crossed.push(...step.crossed);
+  }
+  expect(once.distanceMeters).toBeGreaterThan(300);
+  expect(once.distanceMeters).toBeCloseTo(distance,6);
+  expect(once.taxi.leg).toBe(vehicle.leg);
+  expect(once.taxi.position[0]).toBeCloseTo(vehicle.position[0],10);
+  expect(once.taxi.position[1]).toBeCloseTo(vehicle.position[1],10);
+  expect(once.crossed).toEqual(crossed);
+  expect(once.crossed).toEqual(['ab']);
+ });
+ it('ignores invalid and non-positive elapsed intervals without moving the vehicle',()=>{
+  const taxi:Taxi={id:'invalid-time',kind:'taxi',name:'Taxi',driver:'Driver',position:A,
+   status:'TO_PICKUP',path:[A,B],edgeIds:['ab'],leg:0,distanceIntoLeg:0,fare:0,completed:0};
+  for(const seconds of [0,-5,NaN,Infinity,-Infinity]){
+   const result=advanceTaxi(taxi,graph,seconds);
+   expect(result.taxi).toBe(taxi);
+   expect(result.distanceMeters).toBe(0);
+   expect(result.crossed).toEqual([]);
+  }
  });
  it('does not generate a previously used pickup/dropoff pair again',()=>{
   const excluded=new Set([

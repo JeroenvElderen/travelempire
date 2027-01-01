@@ -70,6 +70,19 @@ describe('no unnecessary U-turns',()=>{
   const bad={path:[points['2'],points['1'],points['4']],edgeIds:['10:1:2','12:1:4'],discoveryEdgeIds:['12:1:4']};
   expect(validateExplorerMission(graph,bad,points['2'],start,purple,eligible,new Set(),new Set())).toEqual({ok:false,reason:'illegal-u-turn'});
  });
+ it('does not bypass the turn guard when one long movement step reaches a junction',()=>{
+  const graph=fixture();
+  const t=explorer({status:'EXPLORING',position:points['1'],
+   path:[points['1'],points['2'],points['1'],points['4']],
+   edgeIds:['10:1:2','10:1:2','12:1:4'],discoveryEdgeIds:['10:1:2','12:1:4'],
+   lastRoadFrom:undefined,lastRoadTo:undefined,lastRoadId:undefined});
+  const result=tickTaxi(t,graph,60);
+  expect(result.taxi.position).toEqual(points['2']);
+  expect(result.taxi.status).toBe('IDLE');
+  expect(result.distanceMeters).toBeGreaterThan(100);
+  expect(result.distanceMeters).toBeLessThan(120);
+  expect(result.discovered).toEqual(['10:1:2']);
+ });
  it('stops a legacy route at the junction instead of actually executing the illegal U-turn',()=>{
   const graph=fixture();
   const t=explorer({status:'EXPLORING',path:[points['2'],points['1'],points['4']],edgeIds:['10:1:2','12:1:4'],discoveryEdgeIds:['12:1:4']});

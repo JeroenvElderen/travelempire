@@ -101,9 +101,10 @@ export function buybackShares(stateValue:EquityState|undefined,holderId:string,s
  return {state:{...state,holders,events:[event,...state.events].slice(0,500)},cashDelta:-price,event};
 }
 export function recordValuation(stateValue:EquityState|undefined,valuation:Valuation,gameTime:number):EquityState{
- const state=equityOf(stateValue);
  const day=dayKey(gameTime);
- if(state.lastValuationDay===day)return state;
+ // Repeated updates within the same simulated day are a true no-op.
+ if(stateValue?.lastValuationDay===day)return stateValue;
+ const state=equityOf(stateValue);
  const point:ValuationPoint={gameDay:day,value:valuation.value,confidence:valuation.investorConfidence,founderPercent:ownership(state,FOUNDER_ID),equity:valuation.assetValue};
  return {...state,lastValuationDay:day,valuationHistory:[...state.valuationHistory.filter(p=>p.gameDay!==day),point].slice(-365)};
 }

@@ -1186,12 +1186,15 @@ export function speedForEdge(graph:RoadGraph,id:string|undefined):number{
  return index.get(id)??50;
 }
 export function advanceTaxi(taxi:Taxi,graph:RoadGraph,realSeconds:number,gameAt=trafficGameTime()):{taxi:Taxi;crossed:string[];distanceMeters:number;blockedTurn?:boolean}{
- if(taxi.status==='IDLE'||taxi.path.length<2||realSeconds<=0)return{taxi,crossed:[],distanceMeters:0};
+ if(taxi.status==='IDLE'||taxi.path.length<2||!Number.isFinite(realSeconds)||realSeconds<=0)return{taxi,crossed:[],distanceMeters:0};
  const t={...taxi};
  const crossed:string[]=[];
  let distanceMeters=0;
  // Congestion affects passenger taxis; explorers keep their established speed.
- let time=Math.min(realSeconds,5)*GAME_SPEED;
+ // Consume the entire supplied movement interval. The live loop separately
+ // caps foreground frame delays and excludes background/offline time.
+ // Silently truncating here prevented valid long ticks from reaching arrivals.
+ let time=realSeconds*GAME_SPEED;
  while(time>0.00001&&t.leg<t.path.length-1){
   const a=t.path[t.leg],b=t.path[t.leg+1];
   if(t.distanceIntoLeg<=.01){
