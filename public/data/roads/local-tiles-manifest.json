@@ -1,0 +1,10 @@
+{
+  "format": "travelempire-road-tiles-v2-levels",
+  "tileSize": 0.1,
+  "tiles": {
+    "237_379": {
+      "file": "starter-237_379.v2.jsonl.gz",
+      "edges": 1012
+    }
+  }
+}

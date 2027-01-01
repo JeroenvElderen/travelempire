@@ -1,0 +1,596 @@
+.fleet-v2{max-width:1450px;margin:0 auto}.fleet-v2 .fleet-page-heading{display:flex;align-items:center;justify-content:space-between;gap:16px}.fleet-command-metrics{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.fleet-command-metrics article{min-width:0;border:1px solid #8a98a63b;border-radius:16px;padding:17px;background:linear-gradient(135deg,rgba(49,71,94,.23),rgba(22,30,43,.08))}.fleet-command-metrics article small{font-size:11px;letter-spacing:.07em;opacity:.75}.fleet-command-metrics article strong{display:block;font-size:clamp(21px,2.5vw,29px);overflow-wrap:anywhere;margin-top:8px}.fleet-command-metrics .fleet-metric-warning strong{color:#eab06c}.fleet-metric-note{font-size:11px;color:#9caabb;margin:8px 0 18px}.fleet-command-tabs{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}.fleet-command-tabs button{white-space:nowrap;flex:1;min-width:max-content}.fleet-cards-compact{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:14px;align-items:start}.fleet-compact-card{border-radius:17px!important;border:1px solid #8a98a640!important;min-width:0;overflow:hidden}.fleet-compact-heading{gap:10px;align-items:start}.fleet-compact-heading strong{overflow-wrap:anywhere}.fleet-compact-heading small{display:block;margin-top:5px;opacity:.75}.fleet-profile-actions{display:flex;justify-content:flex-end;padding:4px 0 8px}.fleet-profile-actions button,.fleet-back-button{border:1px solid #6b9ed266;background:rgba(51,105,164,.12);color:inherit;border-radius:9px;padding:8px 11px;cursor:pointer;font-size:12px}.fleet-back-button{margin:10px 0}.fleet-service-center{padding:12px 0}.fleet-service-center>header h2{margin:0 0 5px}.fleet-service-center>header p{font-size:13px;opacity:.7;margin:0 0 18px}.fleet-service-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0 18px}.fleet-service-summary article{border:1px solid #8999aa40;background:rgba(77,97,119,.12);border-radius:13px;padding:15px;display:flex;flex-direction:column;gap:9px}.fleet-service-summary small,.fleet-service-item small{font-size:11px;opacity:.7}.fleet-service-summary strong{font-size:25px}.fleet-service-item{border:1px solid #8999aa40;border-radius:13px;padding:14px;display:grid;grid-template-columns:minmax(140px,2fr) 1fr 1fr auto;align-items:center;gap:12px;margin-bottom:10px}.fleet-service-item>div{display:flex;flex-direction:column;gap:5px;min-width:0}.fleet-service-item strong{overflow-wrap:anywhere}.fleet-service-buttons{display:flex!important;flex-direction:row!important;gap:6px;flex-wrap:wrap}.fleet-service-buttons button{border:1px solid #8499ad55;border-radius:8px;background:rgba(75,114,154,.18);color:inherit;padding:8px 10px;cursor:pointer}.fleet-service-buttons button:disabled{opacity:.4;cursor:not-allowed}@media(max-width:800px){.fleet-command-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.fleet-v2 .fleet-page-heading{align-items:start}.fleet-v2 .fleet-heading-tag{display:none}.fleet-cards-compact{grid-template-columns:minmax(0,1fr)}.fleet-service-item{grid-template-columns:repeat(2,minmax(0,1fr))}.fleet-service-item>div:first-child,.fleet-service-buttons{grid-column:1/-1}.fleet-service-summary{gap:7px}.fleet-service-summary article{padding:10px}.fleet-service-summary strong{font-size:20px}}
+/* Fleet command: compact, touch-first frosted-glass dashboard. */
+.fleet-mobile-overview{display:none}
+@media(max-width:800px){
+ .nav-v216 .fleet-v2{padding:14px 12px 110px!important;max-width:100%;overflow-x:hidden}
+ .nav-v216 .fleet-v2 .fleet-page-heading{margin:0 0 16px;gap:0}
+ .nav-v216 .fleet-v2 .fleet-page-heading .eyebrow{display:none}
+ .nav-v216 .fleet-v2 .fleet-page-heading h1{font-size:29px;letter-spacing:-.05em;margin:0 0 3px}
+ .nav-v216 .fleet-v2 .fleet-page-heading p{font-size:12px;margin:0;color:#bbb9d2}
+ .nav-v216 .fleet-v2 .fleet-command-metrics,.nav-v216 .fleet-v2 .fleet-metric-note{display:none!important}
+ .nav-v216 .fleet-v2 .fleet-mobile-overview{display:grid;gap:12px;margin:0 0 16px}
+ .nav-v216 .fleet-v2 .fleet-mobile-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+ .nav-v216 .fleet-v2 .fleet-mobile-kpis article{
+  min-width:0;padding:12px 5px;text-align:center;border-radius:15px;
+  background:linear-gradient(150deg,rgba(73,78,117,.48),rgba(19,30,57,.55));
+  border:1px solid rgba(207,188,252,.24);
+  box-shadow:inset 0 1px rgba(255,255,255,.11);
+ }
+ .nav-v216 .fleet-v2 .fleet-mobile-kpis article span{display:block;font-size:10px;color:#c5c4d9}
+ .nav-v216 .fleet-v2 .fleet-mobile-kpis article strong{display:block;font-size:23px;margin-top:5px;font-variant-numeric:tabular-nums}
+ .nav-v216 .fleet-v2 .fleet-mobile-kpis article:nth-child(2) strong{color:#66e9a4}
+ .nav-v216 .fleet-v2 .fleet-mobile-kpis article:nth-child(3) strong{color:#ffbf78}
+ .nav-v216 .fleet-v2 .fleet-mobile-health,.nav-v216 .fleet-v2 .fleet-mobile-earnings{
+  border:1px solid rgba(205,183,250,.29);border-radius:21px;
+  background:linear-gradient(145deg,rgba(55,65,104,.51),rgba(15,27,54,.61));
+  box-shadow:inset 0 1px rgba(255,255,255,.12),0 9px 25px rgba(0,0,0,.13);
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
+ }
+ .nav-v216 .fleet-v2 .fleet-mobile-health{display:grid;grid-template-columns:116px minmax(0,1fr);gap:14px;align-items:center;padding:15px}
+ .nav-v216 .fleet-v2 .fleet-mobile-health-ring{
+  width:110px;height:110px;border-radius:50%;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:3px;position:relative;
+  background:radial-gradient(closest-side,#202c49 79%,transparent 81%),conic-gradient(#bd79f2 var(--fleet-health),rgba(179,161,221,.20) 0);
+ }
+ .nav-v216 .fleet-v2 .fleet-mobile-health-ring span{font-size:10px;color:#c9c7df}
+ .nav-v216 .fleet-v2 .fleet-mobile-health-ring strong{font-size:25px}
+ .nav-v216 .fleet-v2 .fleet-mobile-health-details{display:grid;gap:16px;min-width:0}
+ .nav-v216 .fleet-v2 .fleet-mobile-health-details>div{display:grid;grid-template-columns:1fr auto;gap:6px;font-size:12px}
+ .nav-v216 .fleet-v2 .fleet-mobile-health-details span{color:#c6c4dc}
+ .nav-v216 .fleet-v2 .fleet-mobile-health-details strong{font-variant-numeric:tabular-nums}
+ .nav-v216 .fleet-v2 .fleet-mobile-health-details progress{grid-column:1/-1;width:100%;height:6px;accent-color:#bf80f2}
+ .nav-v216 .fleet-v2 .fleet-mobile-earnings{padding:15px 17px;display:flex;flex-direction:column;gap:5px}
+ .nav-v216 .fleet-v2 .fleet-mobile-earnings>span{font-size:12px;color:#c6c4da}
+ .nav-v216 .fleet-v2 .fleet-mobile-earnings>strong{font-size:27px;letter-spacing:-.035em;color:#6fe6a8;font-variant-numeric:tabular-nums}
+ .nav-v216 .fleet-v2 .fleet-mobile-earnings>small{font-size:10px;color:#a8a7c1}
+ .nav-v216 .fleet-v2 .fleet-primary-tabs,.nav-v216 .fleet-v2 .fleet-command-tabs{border-radius:16px;padding:4px;background:rgba(22,32,61,.56);border:1px solid rgba(196,175,248,.24);gap:4px;margin-bottom:12px}
+ .nav-v216 .fleet-v2 .fleet-primary-tabs button,.nav-v216 .fleet-v2 .fleet-command-tabs button{border-radius:12px;min-height:38px;font-size:12px}
+ .nav-v216 .fleet-v2 .fleet-primary-tabs button.active,.nav-v216 .fleet-v2 .fleet-command-tabs button.active{background:linear-gradient(125deg,rgba(158,99,214,.65),rgba(98,75,168,.56));border-color:rgba(226,172,255,.55);color:white}
+ .nav-v216 .fleet-v2 .fleet-section-heading{margin:14px 0 10px}
+ .nav-v216 .fleet-v2 .fleet-section-heading h2{font-size:20px;margin:0}
+ .nav-v216 .fleet-v2 .fleet-section-heading p{font-size:11px;margin:3px 0;color:#abaac5}
+ .nav-v216 .fleet-v2 .fleet-toolbar{gap:10px}
+ .nav-v216 .fleet-v2 .fleet-filter-pills{display:flex;overflow-x:auto;gap:6px;padding-bottom:4px;scrollbar-width:none}
+ .nav-v216 .fleet-v2 .fleet-filter-pills button{flex:0 0 auto;white-space:nowrap;border-radius:20px}
+ .nav-v216 .fleet-v2 .fleet-cards-compact{gap:10px}
+ .nav-v216 .fleet-v2 .fleet-compact-card{
+  background:linear-gradient(140deg,rgba(58,69,104,.52),rgba(16,29,54,.66))!important;
+  border:1px solid rgba(205,184,248,.28)!important;border-radius:20px!important;
+  box-shadow:inset 0 1px rgba(255,255,255,.12),0 7px 22px rgba(0,0,0,.13);
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
+ }
+ .nav-v216 .fleet-v2 .fleet-compact-heading strong{font-size:14px}
+ .nav-v216 .fleet-v2 .fleet-compact-heading small{font-size:11px}
+ .nav-v216 .fleet-v2 .fleet-compact-stats{font-size:11px}
+}
+
+/* Reference-matched mobile Fleet showroom */
+.fleet-showroom{display:none}
+@media(max-width:800px){
+.nav-v216 .fleet-v2{padding:8px 12px 110px!important}
+.nav-v216 .fleet-v2>.fleet-page-heading{display:none}
+.nav-v216 .fleet-v2 .fleet-showroom{display:block;border:1px solid rgba(186,173,232,.36);border-radius:25px;padding:14px 12px;background:linear-gradient(150deg,rgba(44,60,87,.72),rgba(12,28,51,.81));box-shadow:inset 0 1px rgba(255,255,255,.16),0 12px 38px #0005;backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px)}
+.nav-v216 .fleet-v2 .fleet-showroom-head{display:flex;align-items:center;gap:12px;margin-bottom:15px}
+.nav-v216 .fleet-v2 .fleet-showroom-icon{display:grid;place-items:center;width:54px;height:54px;flex-shrink:0;border-radius:50%;background:rgba(152,89,218,.23);color:#d59dff;border:1px solid #bb8be677}
+.nav-v216 .fleet-v2 .fleet-showroom-head h2{font-size:24px;margin:0;color:white}
+.nav-v216 .fleet-v2 .fleet-showroom-head p{font-size:12px;color:#b7bfd2;margin:2px 0}
+.nav-v216 .fleet-v2 .fleet-showroom-nav{display:flex;gap:2px;padding:4px;margin-bottom:14px;background:rgba(32,45,69,.8);border:1px solid #b8b7d538;border-radius:19px}
+.nav-v216 .fleet-v2 .fleet-showroom-nav button{flex:1;min-width:0;height:41px;border:0;border-radius:15px;background:transparent;color:#c9d6eb;display:flex;align-items:center;justify-content:center;gap:7px;padding:0 5px}
+.nav-v216 .fleet-v2 .fleet-showroom-nav button.active{flex:1.8;background:linear-gradient(135deg,#9760bfbb,#6544a6aa);border:1px solid #db99ff;box-shadow:0 0 13px #b66af766;color:white}
+.nav-v216 .fleet-v2 .fleet-showroom-nav button span{font-size:11px;font-weight:700;white-space:nowrap}
+.nav-v216 .fleet-v2 .fleet-showroom-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-bottom:12px}
+.nav-v216 .fleet-v2 .fleet-showroom-kpis article{min-width:0;min-height:83px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:7px 2px;border-radius:14px;border:1px solid #d1c2e634;background:linear-gradient(145deg,#66718c4d,#202e4e8c);box-shadow:inset 0 1px #ffffff1a}
+.nav-v216 .fleet-v2 .fleet-showroom-kpis svg{width:20px;height:20px;color:#a7c8ff}
+.nav-v216 .fleet-v2 .fleet-showroom-kpis article:nth-child(2) svg{color:#62eaa2}
+.nav-v216 .fleet-v2 .fleet-showroom-kpis article:nth-child(3) svg{color:#ffb66d}
+.nav-v216 .fleet-v2 .fleet-showroom-kpis article:nth-child(4) svg{color:#dba0f7}
+.nav-v216 .fleet-v2 .fleet-showroom-kpis span{font-size:10px;color:#cbd1e1}
+.nav-v216 .fleet-v2 .fleet-showroom-kpis strong{font-size:20px;font-variant-numeric:tabular-nums}
+.nav-v216 .fleet-v2 .fleet-showroom-health{display:grid;grid-template-columns:112px minmax(0,1fr);align-items:center;gap:12px;padding:13px 10px;border-radius:19px;background:linear-gradient(135deg,#7c8aa02e,#273c5a7a);border:1px solid #d4c3f039;margin-bottom:12px}
+.nav-v216 .fleet-v2 .fleet-showroom-ring{width:110px;height:110px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(closest-side,#1b2c46 77%,transparent 80%),conic-gradient(#c57ef0 var(--fleet-health),#8795af44 0)}
+.nav-v216 .fleet-v2 .fleet-showroom-ring span{font-size:10px;color:#c9d1e3}
+.nav-v216 .fleet-v2 .fleet-showroom-ring strong{font-size:27px;color:white}
+.nav-v216 .fleet-v2 .fleet-showroom-health-bars{display:grid;gap:10px;min-width:0}
+.nav-v216 .fleet-v2 .fleet-showroom-health-bars>div{display:grid;grid-template-columns:20px 1fr auto;align-items:center;gap:4px 6px;font-size:11px}
+.nav-v216 .fleet-v2 .fleet-showroom-health-bars svg{color:#cbd9f2}
+.nav-v216 .fleet-v2 .fleet-showroom-health-bars progress{grid-column:2/4;width:100%;height:5px;accent-color:#c57ef0}
+.nav-v216 .fleet-v2 .fleet-showroom-profit{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px;border:1px solid #d4c3f039;border-radius:19px;background:#3447627a;margin-bottom:12px}
+.nav-v216 .fleet-v2 .fleet-showroom-profit>div{display:flex;flex-direction:column;gap:3px;min-width:0}
+.nav-v216 .fleet-v2 .fleet-showroom-profit span{font-size:12px;color:#d6d8e5}
+.nav-v216 .fleet-v2 .fleet-showroom-profit strong{font-size:24px;color:#65e6a6}
+.nav-v216 .fleet-v2 .fleet-showroom-profit small{font-size:9px;color:#abb7ce}
+.nav-v216 .fleet-v2 .fleet-showroom-profit>svg{color:#c782ef;flex-shrink:0}
+.nav-v216 .fleet-v2 .fleet-showroom-list{padding:12px 8px 5px;border-radius:19px;border:1px solid #d4c3f039;background:#1b2c4770}
+.nav-v216 .fleet-v2 .fleet-showroom-list header{display:flex;justify-content:space-between;align-items:center;margin-bottom:9px}
+.nav-v216 .fleet-v2 .fleet-showroom-list h2{font-size:18px;margin:0}
+.nav-v216 .fleet-v2 .fleet-showroom-list header>div{display:flex;gap:6px}
+.nav-v216 .fleet-v2 .fleet-showroom-list header button{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;border:1px solid #b7b4d044;background:#65708b33;color:#e0e5f3}
+.nav-v216 .fleet-v2 .fleet-showroom-vehicle{width:100%;display:flex;align-items:center;gap:8px;min-height:84px;text-align:left;padding:9px 8px;margin-bottom:8px;border:1px solid #bdc4df3b;border-radius:16px;background:linear-gradient(140deg,#596c8955,#263b5b99);color:#fff}
+.nav-v216 .fleet-v2 .fleet-showroom-vehicle-icon{display:grid;place-items:center;flex:0 0 48px;height:52px;border-radius:12px;background:#9d8bc025;font-size:29px}
+.nav-v216 .fleet-v2 .fleet-showroom-vehicle-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.nav-v216 .fleet-v2 .fleet-showroom-vehicle-body>strong{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-v216 .fleet-v2 .fleet-showroom-vehicle-body>small{font-size:10px;color:#b9c6da;text-transform:capitalize}
+.nav-v216 .fleet-v2 .fleet-showroom-vehicle-body i{display:inline-block;width:6px;height:6px;margin-right:5px;background:#5ee2a2;border-radius:50%}
+.nav-v216 .fleet-v2 .fleet-showroom-vehicle-stats{display:flex;flex-wrap:wrap;gap:5px 9px;font-size:10px;color:#d1d9e8}
+.nav-v216 .fleet-v2 .fleet-showroom-vehicle-stats span{display:inline-flex;align-items:center;gap:3px}
+.nav-v216 .fleet-v2 .fleet-showroom-vehicle-revenue{font-size:11px;color:#6ceca7;white-space:nowrap}
+.nav-v216 .fleet-v2 .fleet-showroom-vehicle>svg{flex-shrink:0;width:14px}
+.nav-v216 .fleet-v2 .fleet-legacy-tabs,.nav-v216 .fleet-v2 .fleet-command-tabs{display:none!important}
+.nav-v216 .fleet-v2 .fleet-showroom~.fleet-command-metrics{display:none!important}
+.nav-v216 .fleet-v2 .fleet-showroom~.fleet-metric-note{display:none!important}
+.nav-v216 .fleet-v2 .fleet-mobile-overview{display:none!important}
+.nav-v216 .fleet-v2 .fleet-showroom:has(.fleet-showroom-nav button:not(:first-child).active) .fleet-showroom-kpis,.nav-v216 .fleet-v2 .fleet-showroom:has(.fleet-showroom-nav button:not(:first-child).active) .fleet-showroom-health,.nav-v216 .fleet-v2 .fleet-showroom:has(.fleet-showroom-nav button:not(:first-child).active) .fleet-showroom-profit{display:none}
+}
+
+
+/* Compact, touch-first Vehicles screen: the detailed management card only
+   appears after selection. Glass stays translucent but text sits on dark glass. */
+.nav-v216 .fleet-v2 .fleet-vehicle-list{
+ display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));
+ gap:12px;align-items:start;padding:0 0 14px;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini{
+ min-width:0;display:grid;gap:11px;padding:14px;
+ border-radius:20px;border:1px solid rgba(195,178,239,.30);
+ background:linear-gradient(140deg,rgba(35,48,77,.86),rgba(19,34,62,.84));
+ box-shadow:inset 0 1px rgba(255,255,255,.13),0 8px 26px rgba(0,0,0,.16);
+ color:#f6f5ff;
+ -webkit-backdrop-filter:blur(18px) saturate(125%);
+ backdrop-filter:blur(18px) saturate(125%);
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-warning{
+ border-color:rgba(239,183,116,.48);
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-top{
+ display:flex;align-items:center;gap:10px;min-width:0;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-art{
+ flex:0 0 57px;width:57px;height:57px;display:grid;place-items:center;
+ border-radius:14px;border:1px solid rgba(205,182,247,.18);
+ background:linear-gradient(145deg,rgba(149,117,197,.23),rgba(75,96,133,.15));
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-art img{
+ width:54px;height:54px;object-fit:contain;display:block;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-info{
+ flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-info>strong{
+ font-size:14px;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+ letter-spacing:-.01em;color:#f7f4ff;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-info>span{
+ font-size:10px;color:#c6cce0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-status{
+ display:inline-flex;align-items:center;gap:5px;max-width:100%;width:max-content;
+ font-size:10px;color:#79e6ad;text-transform:capitalize;
+ overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-status i{
+ width:7px;height:7px;border-radius:50%;background:currentColor;flex:0 0 7px;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-status.is-paused{color:#efbe79}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-status.is-warning{color:#ffbd7c}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-open{
+ width:33px;height:36px;flex:0 0 33px;display:grid;place-items:center;
+ border:1px solid rgba(205,184,243,.25);border-radius:11px;
+ background:rgba(151,129,195,.11);color:#d7d8ed;
+ cursor:pointer;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-stats{
+ display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+ gap:0;padding:9px 0;border-top:1px solid rgba(222,210,250,.14);
+ border-bottom:1px solid rgba(222,210,250,.14);
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-stats>div{
+ min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+ padding:0 5px;border-right:1px solid rgba(222,210,250,.11);
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-stats>div:last-child{border-right:0}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-stats svg{color:#c78df6}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-stats strong{
+ font-size:12px;line-height:1.3;white-space:nowrap;font-variant-numeric:tabular-nums;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-stats small{
+ font-size:10px;line-height:1.2;color:#abbad0;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-footer{
+ display:flex;align-items:center;justify-content:space-between;gap:9px;min-width:0;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-footer>div{
+ display:flex;flex-direction:column;gap:2px;min-width:0;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-footer>div small{font-size:10px;color:#b6c1d6}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-footer>div strong{
+ color:#6ce4ac;font-size:17px;white-space:nowrap;font-variant-numeric:tabular-nums;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini-footer>button{
+ min-height:38px;display:inline-flex;align-items:center;justify-content:center;gap:4px;
+ padding:0 11px;border-radius:12px;border:1px solid rgba(210,158,248,.66);
+ background:linear-gradient(125deg,rgba(137,81,192,.74),rgba(103,69,166,.72));
+ color:#fff;font-size:11px;font-weight:750;white-space:nowrap;cursor:pointer;
+}
+.nav-v216 .fleet-v2 .fleet-vehicle-mini button:focus-visible{
+ outline:2px solid #dbacff;outline-offset:3px;
+}
+@media(max-width:800px){
+ .nav-v216 .fleet-v2 .fleet-section-heading{
+  margin:12px 0 10px;gap:8px;align-items:center;
+ }
+ .nav-v216 .fleet-v2 .fleet-section-heading p{display:none}
+ .nav-v216 .fleet-v2 .fleet-count-label{padding:6px 10px;font-size:10px;background:rgba(18,37,60,.75);color:#d6e9fa;border-color:rgba(190,184,242,.3)}
+ .nav-v216 .fleet-v2 .fleet-toolbar{margin:0 0 13px;gap:9px}
+ .nav-v216 .fleet-v2 .fleet-search{gap:0;flex:1 1 100%;max-width:none}
+ .nav-v216 .fleet-v2 .fleet-search>span{display:none}
+ .nav-v216 .fleet-v2 .fleet-search input{
+  min-height:43px;padding:10px 13px;border-radius:14px;
+  background:rgba(13,24,49,.85);border:1px solid rgba(200,173,249,.36);
+  box-shadow:inset 0 1px rgba(255,255,255,.07);color:#f6f3ff;
+ }
+ .nav-v216 .fleet-v2 .fleet-search input::placeholder{color:#aeb8ce}
+ .nav-v216 .fleet-v2 .fleet-filter-pills{width:100%;gap:7px;flex-wrap:nowrap;overflow-x:auto;padding:0 0 3px;scrollbar-width:none}
+ .nav-v216 .fleet-v2 .fleet-filter-pills button{
+  flex:0 0 auto;min-height:34px;padding:7px 12px;border-radius:999px;
+  background:rgba(15,32,56,.85);border:1px solid rgba(170,184,224,.33);
+  color:#cdd7e8;font-size:11px;
+ }
+ .nav-v216 .fleet-v2 .fleet-filter-pills button.active{
+  background:rgba(104,67,158,.8);border-color:rgba(220,166,255,.75);
+  color:#fff;
+ }
+ .nav-v216 .fleet-v2 .fleet-vehicle-list{grid-template-columns:minmax(0,1fr);gap:9px}
+ .nav-v216 .fleet-v2 .fleet-vehicle-mini{padding:12px;gap:10px}
+ .nav-v216 .fleet-v2 .fleet-vehicle-mini-footer>button{min-height:37px}
+ .nav-v216 .fleet-v2 .fleet-cards.fleet-cards-compact{margin-top:8px}
+ .nav-v216 .fleet-v2 .fleet-back-button{margin:9px 0;border-radius:12px}
+}
+
+
+/* Compact driver roster. The map stays visible behind the Fleet sheet,
+   while the cards themselves provide sufficient contrast for mobile text. */
+.nav-v216 .fleet-v2 .fleet-drivers-modern{
+ display:flex;flex-direction:column;gap:13px;min-width:0;padding:4px 0 24px;color:#f4f2ff;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-heading{
+ display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-heading>div{min-width:0}
+.nav-v216 .fleet-v2 .fleet-drivers-heading h2{
+ margin:0 0 4px;font-size:21px;font-weight:750;letter-spacing:-.035em;color:#f8f7ff;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-heading>div>span{
+ font-size:12px;color:#d1daec;display:block;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-hire-toggle{
+ flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:7px;
+ min-height:39px;padding:0 12px;border-radius:12px;
+ border:1px solid rgba(215,168,251,.75);
+ background:linear-gradient(130deg,rgba(131,79,185,.85),rgba(102,65,161,.82));
+ box-shadow:0 4px 13px rgba(20,9,46,.2);
+ font-size:12px;font-weight:750;color:#fff;cursor:pointer;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-hire-form{
+ display:flex;flex-direction:column;gap:8px;padding:13px;
+ border:1px solid rgba(208,185,242,.36);border-radius:17px;
+ background:rgba(20,31,58,.78);
+}
+.nav-v216 .fleet-v2 .fleet-drivers-hire-form>label{
+ font-size:12px;font-weight:750;color:#e4def5;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-hire-form>div{display:flex;gap:8px;min-width:0}
+.nav-v216 .fleet-v2 .fleet-drivers-hire-form input{
+ flex:1 1 auto;min-width:0;min-height:41px;padding:10px 12px;
+ border-radius:11px;border:1px solid rgba(207,190,245,.38);
+ background:rgba(9,18,41,.84);color:#fff;font-size:14px;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-hire-form input::placeholder{color:#aeb9ce}
+.nav-v216 .fleet-v2 .fleet-drivers-hire-form button{
+ flex:0 0 auto;min-height:41px;padding:0 12px;border-radius:11px;
+ border:1px solid rgba(111,221,184,.52);
+ background:rgba(33,111,91,.76);color:#eafff4;font-size:12px;font-weight:750;cursor:pointer;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-hire-form button:disabled{opacity:.48;cursor:not-allowed}
+.nav-v216 .fleet-v2 .fleet-drivers-hire-form small{font-size:11px;line-height:1.45;color:#bfc7dc}
+.nav-v216 .fleet-v2 .fleet-drivers-filters{
+ display:flex;gap:7px;overflow-x:auto;scrollbar-width:none;padding:0 0 2px;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-filters button{
+ min-height:34px;white-space:nowrap;flex:0 0 auto;padding:7px 13px;
+ border-radius:100px;border:1px solid rgba(204,189,236,.4);
+ background:rgba(19,32,57,.82);color:#d5dbeb;font-size:12px;font-weight:700;cursor:pointer;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-filters button.active{
+ border-color:rgba(213,154,249,.8);background:rgba(113,68,168,.82);color:#fff;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-grid{
+ display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,325px),1fr));gap:11px;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini{
+ min-width:0;display:flex;flex-direction:column;gap:12px;padding:14px;
+ border:1px solid rgba(199,177,242,.34);border-radius:20px;
+ background:linear-gradient(145deg,rgba(32,45,76,.87),rgba(15,27,53,.87));
+ box-shadow:inset 0 1px rgba(255,255,255,.13),0 8px 24px rgba(3,7,23,.17);
+ -webkit-backdrop-filter:blur(18px) saturate(125%);backdrop-filter:blur(18px) saturate(125%);
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-heading{
+ display:flex;align-items:center;gap:10px;min-width:0;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-avatar{
+ flex:0 0 48px;width:48px;height:48px;display:grid;place-items:center;
+ border:1px solid rgba(212,168,246,.43);border-radius:15px;
+ color:#d8a2ff;background:rgba(132,80,188,.23);
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-identity{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:5px}
+.nav-v216 .fleet-v2 .fleet-driver-mini-identity>strong{
+ font-size:15px;color:#fcfaff;letter-spacing:-.015em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-identity>small{
+ display:inline-flex;align-items:center;gap:5px;color:#80e5b6;font-size:11px;
+ overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-identity>small.is-available{color:#e6c886}
+.nav-v216 .fleet-v2 .fleet-driver-mini-identity>small i{
+ display:inline-block;flex:0 0 7px;width:7px;height:7px;border-radius:50%;background:currentColor;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-level{
+ flex:0 0 auto;white-space:nowrap;padding:6px 8px;
+ border-radius:100px;border:1px solid rgba(204,150,247,.37);
+ background:rgba(133,78,181,.2);font-size:11px;font-weight:750;color:#e7c8ff;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-metrics{
+ display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;
+ border-top:1px solid rgba(210,200,245,.14);
+ border-bottom:1px solid rgba(210,200,245,.14);
+ padding:11px 0;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-metrics>div{
+ min-width:0;display:flex;flex-direction:column;align-items:center;gap:5px;
+ padding:0 4px;border-right:1px solid rgba(210,200,245,.13);
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-metrics>div:last-child{border-right:0}
+.nav-v216 .fleet-v2 .fleet-driver-mini-metrics small{
+ font-size:10px;color:#b9c6dc;text-align:center;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-metrics strong{
+ font-size:14px;color:#f9f8ff;font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-progression{display:flex;flex-direction:column;gap:7px}
+.nav-v216 .fleet-v2 .fleet-driver-mini-progression>div{
+ display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-progression>div span{font-size:12px;font-weight:650;color:#e6daf9}
+.nav-v216 .fleet-v2 .fleet-driver-mini-progression small{font-size:10px;color:#c7cde0}
+.nav-v216 .fleet-v2 .fleet-driver-mini-progression progress{
+ display:block;width:100%;height:6px;border-radius:50px;accent-color:#bd7ff0;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-bottom{
+ display:flex;align-items:center;justify-content:space-between;gap:10px;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-bottom>div{display:flex;flex-direction:column;gap:3px}
+.nav-v216 .fleet-v2 .fleet-driver-mini-bottom>div small{font-size:10px;color:#b9c6db}
+.nav-v216 .fleet-v2 .fleet-driver-mini-bottom>div strong{
+ font-size:17px;color:#68e4a9;font-variant-numeric:tabular-nums;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-bottom>button{
+ display:inline-flex;align-items:center;justify-content:center;gap:6px;
+ min-height:38px;padding:0 11px;border-radius:12px;white-space:nowrap;
+ background:linear-gradient(125deg,rgba(138,86,192,.75),rgba(98,67,164,.78));
+ border:1px solid rgba(211,159,244,.66);color:white;font-size:11px;font-weight:750;cursor:pointer;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-details{
+ display:flex;flex-direction:column;gap:12px;padding-top:12px;
+ border-top:1px solid rgba(210,200,245,.18);
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-detail-grid{
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-detail-grid>div{display:flex;flex-direction:column;gap:4px;min-width:0}
+.nav-v216 .fleet-v2 .fleet-driver-mini-detail-grid small{font-size:11px;color:#b8c7dc}
+.nav-v216 .fleet-v2 .fleet-driver-mini-detail-grid strong{font-size:13px;color:#fafaff}
+.nav-v216 .fleet-v2 .fleet-driver-mini-bonuses{display:flex;gap:6px;flex-wrap:wrap}
+.nav-v216 .fleet-v2 .fleet-driver-mini-bonuses span{
+ border:1px solid rgba(199,171,239,.25);border-radius:30px;
+ background:rgba(119,84,166,.15);padding:7px 9px;font-size:11px;color:#e2d4ef;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-details p{
+ font-size:11px;line-height:1.45;color:#c8d1df;margin:0;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-dismiss{
+ min-height:38px;padding:8px 12px;border-radius:11px;align-self:flex-start;
+ background:rgba(116,44,66,.25);border:1px solid rgba(222,147,164,.44);
+ color:#f9cbd6;font-size:12px;font-weight:650;cursor:pointer;
+}
+.nav-v216 .fleet-v2 .fleet-driver-mini-dismiss:disabled{opacity:.5;cursor:not-allowed}
+.nav-v216 .fleet-v2 .fleet-drivers-empty{
+ padding:15px;margin:0;border-radius:14px;border:1px dashed rgba(195,183,235,.33);
+ background:rgba(14,27,50,.66);font-size:13px;color:#d7dcec;
+}
+.nav-v216 .fleet-v2 .fleet-drivers-modern button:focus-visible,
+.nav-v216 .fleet-v2 .fleet-drivers-modern input:focus-visible{
+ outline:2px solid #e2b0ff;outline-offset:2px;
+}
+@media(max-width:800px){
+ .nav-v216 .fleet-v2 .fleet-drivers-modern{padding:1px 0 20px;gap:11px}
+ .nav-v216 .fleet-v2 .fleet-drivers-heading h2{font-size:20px}
+ .nav-v216 .fleet-v2 .fleet-drivers-grid{grid-template-columns:minmax(0,1fr);gap:9px}
+ .nav-v216 .fleet-v2 .fleet-driver-mini{padding:12px;gap:10px}
+ .nav-v216 .fleet-v2 .fleet-drivers-hire-form>div{flex-wrap:wrap}
+ .nav-v216 .fleet-v2 .fleet-drivers-hire-form input{flex-basis:100%}
+}
+
+
+/* Fleet Analytics — compact mobile report with legible frosted-glass panels. */
+.nav-v216 .fleet-v2 .fleet-analytics-modern{
+ display:flex;flex-direction:column;gap:13px;min-width:0;padding:4px 0 26px;color:#f8f6ff;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-heading,
+.nav-v216 .fleet-v2 .fleet-analytics-section-heading{
+ display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-heading h2{font-size:21px;letter-spacing:-.035em;margin:0 0 3px;color:#fff}
+.nav-v216 .fleet-v2 .fleet-analytics-heading p{font-size:12px;color:#c8d3e6;margin:0}
+.nav-v216 .fleet-v2 .fleet-analytics-heading>span{
+ padding:6px 9px;flex:0 0 auto;font-size:10px;font-weight:800;letter-spacing:.075em;
+ border:1px solid rgba(198,159,237,.45);border-radius:20px;color:#e4c9f7;
+ background:rgba(78,52,119,.36);
+}
+.nav-v216 .fleet-v2 .fleet-analytics-main-metrics{
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-main-metrics article,
+.nav-v216 .fleet-v2 .fleet-analytics-kpis article,
+.nav-v216 .fleet-v2 .fleet-analytics-exploration article,
+.nav-v216 .fleet-v2 .fleet-analytics-utilization,
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle,
+.nav-v216 .fleet-v2 .fleet-analytics-advanced{
+ min-width:0;border:1px solid rgba(201,181,239,.34);
+ background:linear-gradient(145deg,rgba(34,47,80,.85),rgba(15,29,55,.85));
+ box-shadow:inset 0 1px rgba(255,255,255,.12),0 8px 22px rgba(3,7,23,.14);
+ -webkit-backdrop-filter:blur(16px) saturate(120%);backdrop-filter:blur(16px) saturate(120%);
+}
+.nav-v216 .fleet-v2 .fleet-analytics-main-metrics article{
+ display:flex;flex-direction:column;gap:7px;padding:14px 12px;border-radius:18px;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-metric-label{
+ display:flex;align-items:center;gap:6px;min-width:0;color:#d6dbed;font-size:11px;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-metric-label svg{flex:0 0 auto;color:#c790f1}
+.nav-v216 .fleet-v2 .fleet-analytics-main-metrics strong{
+ display:block;font-size:clamp(18px,4.9vw,27px);line-height:1.12;font-weight:800;
+ letter-spacing:-.04em;white-space:nowrap;font-variant-numeric:tabular-nums;color:#f7f7ff;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-main-metrics .positive{color:#67e3ad}
+.nav-v216 .fleet-v2 .fleet-analytics-main-metrics .negative,
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle-money .negative{color:#ffad9c}
+.nav-v216 .fleet-v2 .fleet-analytics-main-metrics small{font-size:10px;color:#b5c2d8;line-height:1.35}
+.nav-v216 .fleet-v2 .fleet-analytics-kpis{
+ display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-kpis article{
+ padding:11px 4px;border-radius:15px;display:flex;flex-direction:column;
+ align-items:center;justify-content:center;gap:6px;text-align:center;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-kpis article svg{color:#c790f1}
+.nav-v216 .fleet-v2 .fleet-analytics-kpis strong{
+ font-size:clamp(11px,2.2vw,16px);color:#f7f9ff;white-space:nowrap;
+ font-variant-numeric:tabular-nums;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-kpis strong.warning{color:#ffc087}
+.nav-v216 .fleet-v2 .fleet-analytics-kpis small{font-size:10px;color:#bfcbdd}
+.nav-v216 .fleet-v2 .fleet-analytics-section{
+ display:flex;flex-direction:column;gap:9px;min-width:0;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-section-heading h3{
+ font-size:17px;letter-spacing:-.03em;margin:0;color:#fff;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-section-heading>span{font-size:11px;color:#c7d2e4}
+.nav-v216 .fleet-v2 .fleet-analytics-exploration{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.nav-v216 .fleet-v2 .fleet-analytics-exploration article{
+ display:flex;align-items:center;gap:10px;padding:12px;border-radius:16px;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-exploration article svg{color:#ca8ff1;flex:0 0 auto}
+.nav-v216 .fleet-v2 .fleet-analytics-exploration article div{min-width:0;display:flex;flex-direction:column;gap:5px}
+.nav-v216 .fleet-v2 .fleet-analytics-exploration small{font-size:10px;color:#becbe0}
+.nav-v216 .fleet-v2 .fleet-analytics-exploration strong{
+ font-size:15px;letter-spacing:-.02em;white-space:nowrap;color:#fafaff;font-variant-numeric:tabular-nums;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-utilization{
+ padding:13px 14px;border-radius:17px;display:flex;justify-content:space-between;
+ align-items:center;gap:16px;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-utilization>div:first-child{
+ min-width:0;flex:1;display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-utilization small{font-size:11px;color:#ccd5e8}
+.nav-v216 .fleet-v2 .fleet-analytics-utilization strong{
+ font-size:18px;font-variant-numeric:tabular-nums;color:#f7f9ff;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-utilization strong span{font-size:12px;color:#b7c5d9}
+.nav-v216 .fleet-v2 .fleet-analytics-utilization progress{
+ grid-column:1/-1;width:100%;height:6px;accent-color:#74debb;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-utilization-note{font-size:11px;color:#70e2ad;white-space:nowrap}
+.nav-v216 .fleet-v2 .fleet-analytics-sort{
+ display:flex;align-items:center;gap:5px;padding:4px;border-radius:14px;
+ border:1px solid rgba(202,180,236,.25);background:rgba(15,28,53,.66);
+}
+.nav-v216 .fleet-v2 .fleet-analytics-sort button{
+ flex:1;min-height:34px;border-radius:10px;border:1px solid transparent;
+ color:#bdc9de;font-size:12px;font-weight:750;background:transparent;cursor:pointer;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-sort button.active{
+ border-color:rgba(217,166,254,.7);color:#fff;
+ background:linear-gradient(125deg,rgba(147,90,192,.78),rgba(104,70,165,.82));
+}
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle-list{display:flex;flex-direction:column;gap:7px}
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle{
+ display:flex;align-items:center;gap:10px;width:100%;
+ padding:11px 10px;border-radius:14px;text-align:left;color:#f9f9ff;cursor:pointer;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-rank{
+ display:grid;place-items:center;flex:0 0 25px;width:25px;height:25px;
+ border:1px solid rgba(198,152,244,.32);border-radius:9px;
+ background:rgba(152,102,205,.24);font-size:11px;font-weight:800;color:#d6b3f9;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle-info strong{
+ font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle-info small{
+ font-size:10px;color:#b6c4db;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle-money{
+ display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex:0 0 auto;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle-money strong{
+ font-size:13px;color:#70e4b1;font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle-money small{font-size:10px;color:#bdc6db}
+.nav-v216 .fleet-v2 .fleet-analytics-vehicle>svg{width:15px;flex:0 0 15px;color:#c9bfdc}
+.nav-v216 .fleet-v2 .fleet-analytics-show-all{
+ display:flex;align-items:center;justify-content:center;gap:6px;width:100%;min-height:38px;
+ border-radius:12px;border:1px solid rgba(201,172,242,.45);
+ color:#e6d3fa;background:rgba(66,48,108,.4);font-size:12px;font-weight:750;cursor:pointer;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-empty{
+ margin:0;padding:16px;text-align:center;font-size:12px;color:#d6d7e7;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-advanced{
+ border-radius:16px;overflow:hidden;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-advanced summary{
+ display:flex;align-items:center;justify-content:space-between;
+ cursor:pointer;min-height:43px;padding:12px 14px;font-size:12px;
+ font-weight:700;color:#e6e3f4;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-advanced[open] summary svg{transform:rotate(180deg)}
+.nav-v216 .fleet-v2 .fleet-analytics-advanced>p{
+ margin:0;padding:0 14px 8px;font-size:11px;color:#b7c5d9;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-advanced .fleet-stat-table{
+ margin:0 8px 12px;padding:4px 8px;max-width:100%;overflow-x:auto;
+ background:rgba(13,28,50,.74);border:1px solid rgba(170,177,219,.18);border-radius:10px;
+}
+.nav-v216 .fleet-v2 .fleet-analytics-advanced th,
+.nav-v216 .fleet-v2 .fleet-analytics-advanced td{font-size:11px;padding:10px 8px}
+.nav-v216 .fleet-v2 .fleet-analytics-modern button:focus-visible,
+.nav-v216 .fleet-v2 .fleet-analytics-modern summary:focus-visible{
+ outline:2px solid #e3b5ff;outline-offset:2px;
+}
+@media(max-width:800px){
+ .nav-v216 .fleet-v2 .fleet-analytics-modern{gap:11px;padding:1px 0 20px}
+ .nav-v216 .fleet-v2 .fleet-analytics-heading h2{font-size:20px}
+ .nav-v216 .fleet-v2 .fleet-analytics-main-metrics{gap:7px}
+ .nav-v216 .fleet-v2 .fleet-analytics-main-metrics article{padding:12px 10px;gap:6px}
+ .nav-v216 .fleet-v2 .fleet-analytics-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+ .nav-v216 .fleet-v2 .fleet-analytics-kpis article{min-height:75px;padding:10px 6px;gap:5px}
+ .nav-v216 .fleet-v2 .fleet-analytics-kpis strong{font-size:15px}
+ .nav-v216 .fleet-v2 .fleet-analytics-utilization{gap:12px}
+ .nav-v216 .fleet-v2 .fleet-analytics-vehicle{padding:10px 8px;gap:7px}
+}
+@media(max-width:355px){
+ .nav-v216 .fleet-v2 .fleet-analytics-exploration{grid-template-columns:1fr}
+ .nav-v216 .fleet-v2 .fleet-analytics-main-metrics strong{font-size:18px}
+ .nav-v216 .fleet-v2 .fleet-analytics-utilization-note{font-size:10px}
+}

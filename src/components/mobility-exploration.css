@@ -1,0 +1,12 @@
+/* Only small moving map markers: the large island management panel is gone.
+   Walking and cycling discovery are controlled from the existing Layers menu. */
+.te-mobility-marker{
+ width:27px;height:27px;border-radius:50%;
+ display:flex;align-items:center;justify-content:center;
+ background:rgba(20,28,40,.88);
+ border:1.5px solid #54e7ac;
+ box-shadow:0 2px 7px rgba(0,0,0,.45);
+ font-size:16px;line-height:1;
+ pointer-events:none;
+}
+.te-mobility-marker.cycle{border-color:#37c3f0}
