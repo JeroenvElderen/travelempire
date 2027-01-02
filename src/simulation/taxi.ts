@@ -706,42 +706,80 @@ export function passengerRoadNodes(graph:RoadGraph,discovered:Set<string>):Set<s
  }
  return eligible;
 }
-export function createPassengerRequest(graph:RoadGraph,explored:Set<string>,_hq:Point,now=Date.now(),fareMultiplier=1,eligibleStops?:Set<string>,recentPairs:ReadonlySet<string>=new Set(),preferredPickupStops:readonly string[]=[]):PassengerRequest|null{
- const allEligible=[...(eligibleStops??passengerRoadNodes(graph,explored))];
- if(allEligible.length<2)return null;
- const eligible=allEligible.length>3000?Array.from({length:3000},()=>allEligible[Math.floor(Math.random()*allEligible.length)]):allEligible;
- const available=preferredPickupStops.length?new Set(allEligible):null;
- const preferred=available?preferredPickupStops.filter(id=>available.has(id)):[];
- for(let attempt=0;attempt<35;attempt++){
-  const origins=attempt<25&&preferred.length?preferred:eligible;
-  const from=origins[Math.floor(Math.random()*origins.length)];
-  const near=eligible.filter(k=>{const d=meters(graph.nodes.get(k)!,graph.nodes.get(from)!);return d>=350&&d<=9500;});
-  if(!near.length)continue;
-  const to=near[Math.floor(Math.random()*near.length)];
-  if(recentPairs.has(passengerPairKey(graph.nodes.get(from)!,graph.nodes.get(to)!)))continue;
-  // Pickup and drop-off are on Explorer-discovered roads within the revealed area.
-  // Travel between those stops may use undiscovered roads without revealing them.
-  const trip=routeDiscovered(graph,from,to,explored);
-  if(!trip)continue;
-  const distance=passengerRouteMetres(trip.path);
-  if(distance<500||distance>10000)continue;
-  return{id:crypto.randomUUID(),pickup:graph.nodes.get(from)!,dropoff:graph.nodes.get(to)!,fare:pricedPassengerFare(distance,fareMultiplier),fareMultiplier,tripType:'local',tripDistanceMeters:distance,tripTravelSeconds:trip.length,createdAt:now,expiresAt:now+120000};
+/** Local demand never runs an unbounded origin × destination fallback.
+ * Spend a small, explicit route budget across varied discovered origins.
+ * A failed attempt can be retried on the next demand interval as roads grow. */
+export type LocalPassengerSearchStats={routeChecks:number;excludedPairs:number;candidatePairs:number;budgetExhausted:boolean};
+export type LocalPassengerSearchOptions={
+ preferredDropoffStops?:readonly string[];
+ maxRouteAttempts?:number;maxVisitsPerRoute?:number;
+ stats?:LocalPassengerSearchStats;random?:()=>number;
+};
+export function createPassengerRequest(graph:RoadGraph,explored:Set<string>,_hq:Point,now=Date.now(),fareMultiplier=1,eligibleStops?:Set<string>,recentPairs:ReadonlySet<string>=new Set(),preferredPickupStops:readonly string[]=[],options:LocalPassengerSearchOptions={}):PassengerRequest|null{
+ const stats=options.stats??{routeChecks:0,excludedPairs:0,candidatePairs:0,budgetExhausted:false};
+ const random=options.random??Math.random;
+ const maxChecks=Math.max(1,Math.min(40,Math.floor(options.maxRouteAttempts??24)));
+ const visitLimit=Math.max(100,Math.min(30000,Math.floor(options.maxVisitsPerRoute??12000)));
+ const initialChecks=stats.routeChecks;
+ const all=eligibleStops??passengerRoadNodes(graph,explored);
+ if(all.size<2)return null;
+ // Reservoir sample without duplicates to bound large legacy callers. Worker
+ // callers already pass a geographic pool of at most 1,600 real nodes.
+ const eligible:string[]=[];let seen=0;
+ for(const id of all){
+  if(!graph.nodes.has(id))continue;
+  seen++;if(eligible.length<3000)eligible.push(id);
+  else{const index=Math.floor(random()*seen);if(index<eligible.length)eligible[index]=id;}
  }
- // Fallback: find a reachable pair of discovered-road stops without relying
- // on random sampling, so sparse explored networks can still produce jobs.
- for(let i=0;i<Math.min(eligible.length,120);i++){
-  const from=eligible[i];
+ if(eligible.length<2)return null;
+ const shuffle=(ids:readonly string[])=>{
+  const result=[...ids];
+  for(let i=result.length-1;i>0;i--){const j=Math.min(i,Math.floor(random()*(i+1)));[result[i],result[j]]=[result[j],result[i]];}
+  return result;
+ };
+ const underNetwork=(id:string)=>all.has(id)&&graph.nodes.has(id);
+ // A pickup requires a legal directed discovered departure. Incoming-only
+ // one-way tips may be drop-offs, but never start an impossible journey.
+ const canDepart=(id:string)=>(graph.edges.get(id)??[]).some(e=>explored.has(e.id)&&!e.taxiOnly&&e.meters>0);
+ const preferred=shuffle([...new Set(preferredPickupStops.filter(id=>underNetwork(id)&&canDepart(id)))]).slice(0,8);
+ const preferredSet=new Set(preferred);
+ const fallback=shuffle(eligible.filter(id=>!preferredSet.has(id)&&canDepart(id)));
+ const origins=[...preferred,...fallback].slice(0,Math.min(16,maxChecks));
+ const dropoffs=shuffle([...new Set((options.preferredDropoffStops??[]).filter(underNetwork))]);
+ const destinationIds=[...new Set([...dropoffs,...shuffle(eligible)])];
+ const candidates=origins.map(from=>{
   const origin=graph.nodes.get(from)!;
-  for(const to of eligible){
-   if(to===from||recentPairs.has(passengerPairKey(origin,graph.nodes.get(to)!)))continue;
-   const direct=meters(origin,graph.nodes.get(to)!);
-   if(direct<350||direct>9500)continue;
-   const trip=routeDiscovered(graph,from,to,explored);
+  // Prefer a real destination hotspot if available, then vary distance.
+  // Never aim at its raw POI coordinate or create a missing connector.
+  const possible=destinationIds.filter(to=>{
+   if(from===to)return false;
+   const point=graph.nodes.get(to)!;
+   const distance=meters(origin,point);
+   if(distance<350||distance>9500)return false;
+   stats.candidatePairs++;
+   if(recentPairs.has(passengerPairKey(origin,point))){stats.excludedPairs++;return false;}
+   return true;
+  });
+  return {from,origin,possible};
+ });
+ // Fair rounds across origins prevent one disconnected island or one-way
+ // hotspot from consuming the entire bounded routing budget.
+ for(let round=0;round<maxChecks;round++){
+  let any=false;
+  for(const candidate of candidates){
+   const to=candidate.possible[round];if(!to)continue;
+   any=true;
+   if(stats.routeChecks-initialChecks>=maxChecks){stats.budgetExhausted=true;return null;}
+   stats.routeChecks++;
+   // Validate against the same discovered-road policy as the existing
+   // paid passenger journey, preserving turns and one-way restrictions.
+   const trip=routeDiscovered(graph,candidate.from,to,explored,'',false,visitLimit,true);
    if(!trip)continue;
    const distance=passengerRouteMetres(trip.path);
    if(distance<500||distance>10000)continue;
-   return{id:crypto.randomUUID(),pickup:origin,dropoff:graph.nodes.get(to)!,fare:pricedPassengerFare(distance,fareMultiplier),fareMultiplier,tripType:'local',tripDistanceMeters:distance,tripTravelSeconds:trip.length,createdAt:now,expiresAt:now+120000};
+   return{id:crypto.randomUUID(),pickup:candidate.origin,dropoff:graph.nodes.get(to)!,fare:pricedPassengerFare(distance,fareMultiplier),fareMultiplier,tripType:'local',tripDistanceMeters:distance,tripTravelSeconds:trip.length,createdAt:now,expiresAt:now+120000};
   }
+  if(!any)break;
  }
  return null;
 }

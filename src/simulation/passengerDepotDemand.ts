@@ -4,9 +4,9 @@
  */
 import {meters,type PassengerRequest,type Point} from './taxi';
 
-export type PassengerDepotRegion={id:string;position:Point;available:number};
+export type PassengerDepotRegion={id:string;position:Point;available:number;idleSupply?:number;remote?:boolean};
 export type PassengerRegionStatus={
- id:string;position:Point;available:number;waiting:number;maxWaiting:number;
+ id:string;position:Point;available:number;waiting:number;maxWaiting:number;idleSupply?:number;remote?:boolean;
 };
 
 /** This index contains only legal passenger-stop nodes, added as OSM road
@@ -185,6 +185,9 @@ export function passengerQueueByDepot(
   const known=explicit&&counts.has(explicit)?explicit:null;
   const nearest=known??depots.reduce<{id:string;distance:number}|null>((best,d)=>{
    const distance=meters(request.pickup,d.position);
+   // A market that is not in this rotation window is still a valid booking,
+   // but must not be charged against a different town or island's quota.
+   if(distance>5200)return best;
    return !best||distance<best.distance?{id:d.id,distance}:best;
   },null)?.id;
   if(nearest)counts.set(nearest,(counts.get(nearest)??0)+1);

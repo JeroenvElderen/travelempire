@@ -30,7 +30,7 @@ export function createLongPassengerRequest(
  sampleDestinations:(origin:Point,minMetres:number,maxMetres:number,limit:number)=>readonly string[],
  tripType:'regional'|'intercity',now:number,surge=1,
  recentPairs:ReadonlySet<string>=new Set(),
- maxRoutingAttempts=2,
+ maxRoutingAttempts=2,stats?:{routeChecks:number},
 ):PassengerRequest|null{
  if(pickupStops.length===0)return null;
  const band=PASSENGER_TRIP_BANDS[tripType];
@@ -44,16 +44,17 @@ export function createLongPassengerRequest(
   if(!point)continue;
   const destinations=sampleDestinations(point,band.minStraightMetres,band.maxMetres,12);
   for(const to of destinations){
-   if(from===to||routeAttempts>=maxRoutingAttempts)break;
+   if(routeAttempts>=maxRoutingAttempts)break;
+   if(from===to)continue;
    const end=graph.nodes.get(to);
    if(!end||!discovered.size)continue;
    const straight=meters(point,end);
    if(straight<band.minStraightMetres||straight>band.maxMetres)continue;
    if(recentPairs.has(passengerPairKey(point,end)))continue;
-   routeAttempts++;
+   routeAttempts++;if(stats)stats.routeChecks++;
    // A direct line does not prove a road connection (islands, tunnels,
    // overpasses). Only real OSM-directed discovered roads are allowed.
-   const candidate=routeDiscovered(graph,from,to,discovered,'',false,band.maxVisits);
+   const candidate=routeDiscovered(graph,from,to,discovered,'',false,band.maxVisits,true);
    if(!candidate)continue;
    const actualDistance=passengerRouteMetres(candidate.path);
    if(actualDistance<band.minMetres||actualDistance>band.maxMetres)continue;

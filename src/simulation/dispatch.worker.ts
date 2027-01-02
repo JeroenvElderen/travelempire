@@ -30,7 +30,8 @@ import {hasInvalidRedApproach} from './roundaboutTransit';
 import {demandAt} from './demand';
 import {setTrafficGameTime,setTrafficIncidents,type TrafficIncident} from './trafficConditions';
 import {planTaxiTrafficDetour,type MovingTrafficSnapshot} from './taxiTrafficReroute';
-import {passengerProfileFor,passengerCompatible} from './passengerProfiles';
+import {passengerCompatible} from './passengerProfiles';
+import {suppliedPassengerMarkets,rotatingRemoteMarkets,demandMarketSelection,profileForOwnedFleet,generationIsFailure,type DemandGenerationOutcome} from './passengerDemandPolicy';
 import {GREEK_AIRPORT_DEMAND_PLACES,GREEK_DISTRICT_DEMAND_PLACES,
  passengerHotspotCandidates,passengerPlaceAccessRadius,pickupPlaceForRoad,passengerPlaceWeight,greekDemandPeriod,regionalPassengerActivity,
  type PassengerDemandPlace} from './passengerPlaces';
@@ -130,6 +131,11 @@ let parkedExhaustionChecks=0;
 let stalledExplorerReplans=0,loadedMissionPreservations=0,invalidMissionRecoveries=0;
 let passengerRequestsCreated=0,passengerRequestsRejected=0,passengerAssignments=0,passengerRouteFailures=0;
 let passengerGenerationAttempts=0,regionalTripsCreated=0,intercityTripsCreated=0,longTripRouteChecks=0;
+let passengerDemandEvaluations=0,passengerDemandSkips=0,localDemandRouteChecks=0;
+let lastDemandOutcome:DemandGenerationOutcome|null=null;
+const passengerDemandOutcomes=new Map<DemandGenerationOutcome,number>();
+let remoteDemandWindow:PassengerDepotRegion[]=[];
+let lastMarketActivity=new Map<string,number>();
 let taxiRepositionAttempts=0,taxiRepositionSuccesses=0,taxiRepositionRouteFailures=0,lastTaxiRepositionAt=-Infinity;
 let coverageAttempts=0,coverageStarts=0,coverageRoadFailures=0,coverageWaitingJobs=0,
  driverPreferenceAssignments=0;
@@ -640,6 +646,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|AddTurnRestrictio
  const msg=event.data;
  try{
   if(msg.type==='init'){
+   passengerDemandEvaluations=0;passengerDemandSkips=0;localDemandRouteChecks=0;lastDemandOutcome=null;passengerDemandOutcomes.clear();remoteDemandWindow=[];lastMarketActivity.clear();recentPassengerPairs.clear();
    explorerProgressWatch.clear();explorerRecoveryAttempts.clear();
    explorerRecoveryReason.clear();explorerRejectedCandidate.clear();explorerRecoveryEvents.length=0;explorerRecoveryEventSeq=0;explorerExhaustionProof.clear();parkedProofChecks.clear();parkedExhaustionChecks=0;
    stalledExplorerReplans=0;loadedMissionPreservations=0;invalidMissionRecoveries=0;
@@ -995,152 +1002,148 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|AddTurnRestrictio
   const passengerTaxis=taxis.filter(t=>(!t.kind||t.kind==='taxi'));
   const demand=demandAt(msg.gameNow??now,passengerTaxis.length);
   const availableIds=new Set(msg.availableTaxiIds??passengerTaxis.filter(t=>t.status==='IDLE').map(t=>t.id));
-  // Depots are headquarters, deliveries, maintenance and vehicle storage,
-  // not passenger-demand magnets. Markets follow discovered roads and taxis.
-  // Count available taxis by their actual location, regardless of where
-  // they were delivered or which depot is their registered home.
-  const roamingRegions=new Map<string,PassengerDepotRegion>();
-  for(const taxi of passengerTaxis){
-   if(taxi.status!=='IDLE'||!availableIds.has(taxi.id)||taxi.shiftParked||
-    taxi.restStopId||taxi.deliveryUntil||taxi.refillRequested||
-    energyPercent(taxi)<=10)continue;
-   // Headquarters proximity does not influence the passenger market.
-   // No new depot is created. Roaming demand follows the real taxi
-   // position after drop-off, grouped into a few geographic regions.
-   const zone='roaming:'+Math.floor(taxi.position[0]*10)+':'+
-    Math.floor(taxi.position[1]*10);
-   const active=roamingRegions.get(zone);
-   if(active)active.available++;
-   else roamingRegions.set(zone,{id:zone,position:taxi.position,available:1});
+  // A staffed or soon-to-finish taxi supplies a market at its real location.
+  // Independent discovered markets still create expansion opportunities.
+  // No depots, road connections, passengers or payments are fabricated.
+  const supplied=suppliedPassengerMarkets(passengerTaxis,availableIds,msg.driverDutyRemainingSeconds,now);
+  const lookup=(node:string)=>activeGraph.nodes.get(node);
+  const generationEvaluated=msg.allowMission;
+  if(generationEvaluated){
+   passengerDemandEvaluations++;
+   if(queue.length<demand.queueLimit){
+    // Include distant working fleets, not just the original HQ's region.
+    // Limit centre scans and candidate cells to keep the mobile worker bounded.
+    const centers:Point[]=[hq];
+    for(const region of supplied)if(centers.length<4&&!centers.some(c=>meters(c,region.position)<25000))centers.push(region.position);
+    const markets=new Map<string,ReturnType<typeof passengerSpatialStops.coverageRegions>[number]>();
+    for(const center of centers)
+     for(const market of passengerSpatialStops.coverageRegions(center,lookup,0,120000,32))markets.set(market.id,market);
+    remoteDemandWindow=rotatingRemoteMarkets([...markets.values()],supplied,passengerDemandEvaluations-1,3);
+   }
   }
-  // A taxi heading toward a newly discovered service region may have an
-  // advance customer request there, even before arriving. No phantom
-  // depot is created and an unconnected road never becomes a pickup route.
-  const inboundCoverage=new Map<string,PassengerDepotRegion>();
-  for(const taxi of passengerTaxis){
-   if(taxi.status!=='REPOSITIONING'||!taxi.coverageRegionId||
-     !taxi.repositionTarget||(msg.driverDutyRemainingSeconds?.[taxi.id]??0)<=0)continue;
-   inboundCoverage.set(taxi.coverageRegionId,{id:taxi.coverageRegionId,
-    position:taxi.repositionTarget,available:1});
-  }
-  // Seed independent discovered-road passenger markets even where no taxi
-  // is currently operating. This breaks the old depot/roaming demand loop.
-  // Only one remote cell is offered per generation tick, and the index
-  // samples a bounded number of cells; no new road graph or depot is made.
-  const potentialMarkets=passengerSpatialStops.coverageRegions(
-   hq,node=>activeGraph.nodes.get(node),0,120000,32);
-  const remoteMarkets=potentialMarkets.filter(region=>
-   ![...roamingRegions.values(),...inboundCoverage.values()].some(r=>
-    meters(r.position,region.position)<3500));
-  const rotatingMarket=remoteMarkets.length?
-   remoteMarkets[passengerGenerationAttempts%remoteMarkets.length]:null;
-  const regionalOrigins:PassengerDepotRegion[]=rotatingMarket?[{
-   id:rotatingMarket.id,position:rotatingMarket.position,available:1,
-  }]:[];
-  const demandRegions=[...roamingRegions.values(),...inboundCoverage.values(),...regionalOrigins];
-  // Named terminals, actually operating hotels and fixed urban centres.
-  // No extra graph, POI tile downloads or civilian map vehicles are created.
+  const demandRegions=[...supplied,...remoteDemandWindow.filter(r=>!supplied.some(local=>meters(local.position,r.position)<5200))];
   const passengerDemandPlaces:readonly PassengerDemandPlace[]=[
-   ...GREEK_AIRPORT_DEMAND_PLACES,...GREEK_DISTRICT_DEMAND_PLACES,
-   ...(msg.demandPlaces??[]),
+   ...GREEK_AIRPORT_DEMAND_PLACES,...GREEK_DISTRICT_DEMAND_PLACES,...(msg.demandPlaces??[]),
   ];
   const passengerLocalStops=new Map<string,number>();
-  // Diagnostics also report regional demand on ticks that cannot generate jobs.
-  let regionStates=regionalPassengerDemand(demandRegions,queue,passengerLastSelectedDepot);
-  if(msg.allowMission&&queue.length<demand.queueLimit){
+  let regionStates=regionalPassengerDemand(demandRegions,queue,passengerLastSelectedDepot,lastMarketActivity,passengerRegionLastServed,passengerRequestsCreated);
+  if(generationEvaluated){
+   let outcome:DemandGenerationOutcome='no-market';
    const gameAt=msg.gameNow??now,period=greekDemandPeriod(gameAt);
-   const lookup=(node:string)=>activeGraph.nodes.get(node);
-   const activity=new Map<string,number>();
-   for(const region of demandRegions){
-    const density=passengerSpatialStops.countNear(region.position,lookup,5200,240);
-    const venues=passengerHotspotCandidates(region.position,passengerDemandPlaces,gameAt,passengerGenerationAttempts,3)
-     .filter(place=>passengerSpatialStops.countNear(place.position,lookup,passengerPlaceAccessRadius(place.kind),1)>0);
-    activity.set(region.id,regionalPassengerActivity(density,venues.map(place=>passengerPlaceWeight(place.kind,gameAt,period))));
-   }
-   regionStates=regionalPassengerDemand(demandRegions,queue,passengerLastSelectedDepot,activity,passengerRegionLastServed,passengerRequestsCreated);
-   // Bound the scheduler's history as vehicles roam between regions.
-   if(passengerRegionLastServed.size>512)for(const [id,served] of passengerRegionLastServed)
-    if(passengerRequestsCreated-served>256)passengerRegionLastServed.delete(id);
-   for(const [pair,created] of recentPassengerPairs)
-    if(now-created>PASSENGER_PAIR_COOLDOWN_MS)recentPassengerPairs.delete(pair);
-   const exclude=new Set(recentPassengerPairs.keys());
-   for(const pending of queue){
-    exclude.add(passengerPairKey(pending.pickup,pending.dropoff));
-    exclude.add(passengerPairKey(pending.dropoff,pending.pickup));
-   }
-   // Give every staffed depot local demand. The pool is restricted to actual
-   // discovered OSM road nodes within 5.2 km of each region, so two islands
-   // do not require a fictional road back to headquarters.
-   for(const region of regionStates){
-    if(region.waiting>=region.maxWaiting)continue;
-    const localKeys=passengerSpatialStops.near(region.position,
-     node=>activeGraph.nodes.get(node),5200,1600);
-    passengerLocalStops.set(region.id,localKeys.length);
-    if(localKeys.length<2)continue;
-    const localSet=new Set(localKeys);
-    const hotspots=passengerHotspotCandidates(region.position,passengerDemandPlaces,
-     msg.gameNow??now,passengerGenerationAttempts,3);
-    let preferredPickupStops:string[]=[];
-    let selectedPlace:PassengerDemandPlace|null=null;
-    for(const place of hotspots){
-     const nearby=passengerSpatialStops.near(place.position,
-      node=>activeGraph.nodes.get(node),passengerPlaceAccessRadius(place.kind),80);
-     const eligible=nearby.filter(node=>localSet.has(node));
-     if(eligible.length){preferredPickupStops=eligible;selectedPlace=place;break;}
+   if(queue.length>=demand.queueLimit)outcome='queue-full';
+   else{
+    const activity=new Map<string,number>();
+    for(const region of demandRegions){
+     const density=passengerSpatialStops.countNear(region.position,lookup,5200,240);
+     const venues=passengerHotspotCandidates(region.position,passengerDemandPlaces,gameAt,passengerDemandEvaluations,3)
+      .filter(place=>passengerSpatialStops.countNear(place.position,lookup,passengerPlaceAccessRadius(place.kind),1)>0);
+     activity.set(region.id,regionalPassengerActivity(density,venues.map(place=>passengerPlaceWeight(place.kind,gameAt,period))));
     }
-    // Try the intended 75/20/5 journey mix. Intercity destinations
-    // are sampled from distant already-discovered nodes across Greece.
-    // Bounded A* checks prove the *actual* directed connection, not a
-    // straight-line connection or a ferry shortcut.
-    const band=passengerTripTypeForAttempt(passengerGenerationAttempts++);
-    let request=band==='local'?null:createLongPassengerRequest(
-     activeGraph,validDiscovered,preferredPickupStops.length?preferredPickupStops:localKeys,
-     (origin,min,max,limit)=>passengerSpatialStops.distant(
-      origin,node=>activeGraph.nodes.get(node),min,max,limit),
-     band,now,demand.fareMultiplier,exclude,
-     planningPool.length===2?2:1);
-    if(band!=='local')longTripRouteChecks++;
-    // In a newly explored or island-only region, far destinations might
-    // not yet exist. Fall back to local fares rather than fabricating
-    // connections or permanently starving the passenger queue.
-    if(!request)request=createPassengerRequest(activeGraph,validDiscovered,hq,now,
-     demand.fareMultiplier,localSet,exclude,preferredPickupStops);
-    if(!request)continue;
-    const pickupNode=nearest(activeGraph,request.pickup);
-    const residentialRoad=(activeGraph.edges.get(pickupNode)??[]).some(edge=>
-     validDiscovered.has(edge.id)&&
-     (edge.highway==='residential'||edge.highway==='living_street'));
-    const actualPlace=pickupPlaceForRoad(request.pickup,
-     selectedPlace?[selectedPlace]:[],residentialRoad);
-    request={...request,pickupPlaceKind:actualPlace?.kind,
-     pickupPlaceName:actualPlace?.name};
-    const profile=passengerProfileFor(request,msg.gameNow??now);
-    request=withPassengerPickupDeadline({...request,
-     quotedGameAt:msg.gameNow??now,
-     passengerType:profile.passengerType,partySize:profile.partySize,
-     luggageCount:profile.luggageCount,minimumClass:profile.minimumClass,
-     fareMultiplier:Math.min(1.5,(request.fareMultiplier??1)*profile.fareBonus),
-     fare:Math.round(request.fare*profile.fareBonus*100)/100},now);
-    // Do not clog the limited mobile queue with bookings no owned taxi can serve.
-    // Unserved specialist demand can be exposed later as an expansion opportunity.
-    if(!passengerTaxis.some(vehicle=>passengerCompatible(vehicle,request)))continue;
-    if(request.tripType==='regional')regionalTripsCreated++;
-    else if(request.tripType==='intercity')intercityTripsCreated++;
-    request.originDepotId=region.id;
-    if(region.id.startsWith('coverage:')){
-     // Longer-lived genuine waiting customer; no artificial fare is paid
-     // for the drive toward this discovered-road market.
-     request.expiresAt=Math.max(request.expiresAt,now+10*60000);
-     coverageWaitingJobs++;
+    lastMarketActivity=activity;
+    regionStates=regionalPassengerDemand(demandRegions,queue,passengerLastSelectedDepot,activity,passengerRegionLastServed,passengerRequestsCreated);
+    const selection=demandMarketSelection(regionStates,queue,demand.queueLimit);
+    if(selection.hold)outcome=selection.hold;
+    else{
+     // Bound history and exclude active as well as queued rides, in both
+     // directions. Reset/reload never cancels a real passenger.
+     if(passengerRegionLastServed.size>512)for(const [id,served] of passengerRegionLastServed)
+      if(passengerRequestsCreated-served>256)passengerRegionLastServed.delete(id);
+     for(const [pair,created] of recentPassengerPairs)
+      if(now-created>PASSENGER_PAIR_COOLDOWN_MS)recentPassengerPairs.delete(pair);
+     const exclude=new Set(recentPassengerPairs.keys());
+     for(const pending of queue){
+      exclude.add(passengerPairKey(pending.pickup,pending.dropoff));
+      exclude.add(passengerPairKey(pending.dropoff,pending.pickup));
+     }
+     for(const taxi of passengerTaxis)if((taxi.status==='TO_PICKUP'||taxi.status==='TO_DROPOFF')&&taxi.pickup&&taxi.dropoff){
+      exclude.add(passengerPairKey(taxi.pickup,taxi.dropoff));exclude.add(passengerPairKey(taxi.dropoff,taxi.pickup));
+     }
+     let marketSearches=0,sawBudget=false,sawIncompatible=false,sawRouteAttempt=false,sawDuplicatePairs=false;
+     outcome='insufficient-discovery';
+     for(const region of selection.eligible){
+      if(marketSearches>=2)break;
+      const localKeys=passengerSpatialStops.near(region.position,lookup,5200,1600);
+      passengerLocalStops.set(region.id,localKeys.length);
+      if(localKeys.length<2)continue;
+      marketSearches++;
+      const localSet=new Set(localKeys);
+      const sequence=passengerGenerationAttempts++;
+      const hotspots=passengerHotspotCandidates(region.position,passengerDemandPlaces,gameAt,sequence,5);
+      let preferredPickupStops:string[]=[],preferredDropoffStops:string[]=[];
+      let selectedPlace:PassengerDemandPlace|null=null;
+      // Mix real hotspots with residential/general demand. Not every ride
+      // starts at the same airport, hotel or business district.
+      if(sequence%3!==0){
+       for(const place of hotspots){
+        const eligible=passengerSpatialStops.near(place.position,lookup,passengerPlaceAccessRadius(place.kind),80).filter(node=>localSet.has(node));
+        if(eligible.length){preferredPickupStops=eligible;selectedPlace=place;break;}
+       }
+      }else if(period.hour>=6&&period.hour<11||period.hour>=16&&period.hour<21){
+       preferredPickupStops=localKeys.filter(node=>(activeGraph.edges.get(node)??[]).some(e=>
+        validDiscovered.has(e.id)&&!e.taxiOnly&&(e.highway==='residential'||e.highway==='living_street'))).slice(0,80);
+      }
+      // A second actual accessible venue can influence the destination,
+      // but never substitutes its coordinates for an OSM road stop.
+      if(sequence%3!==1)for(const place of hotspots){
+       if(place.id===selectedPlace?.id)continue;
+       const eligible=passengerSpatialStops.near(place.position,lookup,passengerPlaceAccessRadius(place.kind),80).filter(node=>localSet.has(node));
+       if(eligible.length){preferredDropoffStops=eligible;break;}
+      }
+      const band=passengerTripTypeForAttempt(sequence);
+      const longStats={routeChecks:0};
+      let request=band==='local'?null:createLongPassengerRequest(
+       activeGraph,validDiscovered,preferredPickupStops.length?preferredPickupStops:localKeys,
+       (origin,min,max,limit)=>passengerSpatialStops.distant(origin,lookup,min,max,limit),
+       band,now,demand.fareMultiplier,exclude,planningPool.length===2?2:1,longStats);
+      longTripRouteChecks+=longStats.routeChecks;
+      const stats={routeChecks:0,candidatePairs:0,excludedPairs:0,budgetExhausted:false};
+      if(!request)request=createPassengerRequest(activeGraph,validDiscovered,hq,now,
+       demand.fareMultiplier,localSet,exclude,preferredPickupStops,{
+        preferredDropoffStops,maxRouteAttempts:planningPool.length===2?12:8,maxVisitsPerRoute:12000,stats,
+       });
+      localDemandRouteChecks+=stats.routeChecks;
+      if(!request){
+       sawBudget||=stats.budgetExhausted;
+       sawRouteAttempt||=stats.routeChecks+longStats.routeChecks>0;
+       sawDuplicatePairs||=stats.candidatePairs>0&&stats.excludedPairs===stats.candidatePairs;
+       continue;
+      }
+      const pickupNode=nearest(activeGraph,request.pickup);
+      const residentialRoad=(activeGraph.edges.get(pickupNode)??[]).some(edge=>
+       validDiscovered.has(edge.id)&&(edge.highway==='residential'||edge.highway==='living_street'));
+      const actualPlace=pickupPlaceForRoad(request.pickup,hotspots,residentialRoad);
+      request={...request,pickupPlaceKind:actualPlace?.kind,pickupPlaceName:actualPlace?.name};
+      const profile=profileForOwnedFleet(request,gameAt,passengerTaxis);
+      if(!profile){sawIncompatible=true;outcome='fleet-incompatible';continue;}
+      request=withPassengerPickupDeadline({...request,
+       quotedGameAt:gameAt,passengerType:profile.passengerType,partySize:profile.partySize,
+       luggageCount:profile.luggageCount,minimumClass:profile.minimumClass,
+       fareMultiplier:Math.min(1.5,(request.fareMultiplier??1)*profile.fareBonus),
+       fare:Math.round(request.fare*profile.fareBonus*100)/100},now);
+      if(request.tripType==='regional')regionalTripsCreated++;
+      else if(request.tripType==='intercity')intercityTripsCreated++;
+      request.originDepotId=region.id;
+      if(region.id.startsWith('coverage:')){
+       request.expiresAt=Math.max(request.expiresAt,now+10*60000);coverageWaitingJobs++;
+      }
+      for(const pair of [passengerPairKey(request.pickup,request.dropoff),
+       passengerPairKey(request.dropoff,request.pickup)])recentPassengerPairs.set(pair,now);
+      queue.push(request);generatedMission=true;passengerRequestsCreated++;
+      passengerLastSelectedDepot=region.id;passengerRegionLastServed.set(region.id,passengerRequestsCreated);
+      outcome='created';break;
+     }
+     if(!generatedMission){
+      if(sawIncompatible)outcome='fleet-incompatible';
+      else if(sawBudget)outcome='search-budget';
+      else if(sawRouteAttempt)outcome='no-connected-trip';
+      else if(sawDuplicatePairs)outcome='no-unique-pair';
+     }
     }
-    for(const pair of [passengerPairKey(request.pickup,request.dropoff),
-     passengerPairKey(request.dropoff,request.pickup)])recentPassengerPairs.set(pair,now);
-    queue.push(request);generatedMission=true;passengerRequestsCreated++;
-    passengerLastSelectedDepot=region.id;
-    passengerRegionLastServed.set(region.id,passengerRequestsCreated);
-    break;
    }
-   if(!generatedMission)passengerRequestsRejected++;
+   lastDemandOutcome=outcome;
+   passengerDemandOutcomes.set(outcome,(passengerDemandOutcomes.get(outcome)??0)+1);
+   if(generationIsFailure(outcome))passengerRequestsRejected++;
+   else if(outcome!=='created')passengerDemandSkips++;
   }
   const preparationMs=performance.now()-dispatchStarted;
   const passengerStarted=performance.now();
@@ -2281,7 +2284,7 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|AddTurnRestrictio
   }
   const scoutMs=performance.now()-scoutStarted;
   const workerMs=performance.now()-dispatchStarted;
-  self.postMessage({type:'result',revision:activeRevision,taxis,queue,assignedCount,generatedMission,expiredBookings,expiredGameDay,roadCount:seenRoadIds.size,perf:{workerMs,preparationMs,passengerMs,scoutMs,graphNodes:graph.nodes.size,graphRoads:seenRoadIds.size,vehicles:taxis.length,missions:msg.queue.length,plannerPool:{workers:planningPool.length,busy:planningPool.filter(p=>p.busy).length,
+  self.postMessage({type:'result',revision:activeRevision,taxis,queue,assignedCount,generatedMission,generationEvaluated,expiredBookings,expiredGameDay,roadCount:seenRoadIds.size,perf:{workerMs,preparationMs,passengerMs,scoutMs,graphNodes:graph.nodes.size,graphRoads:seenRoadIds.size,vehicles:taxis.length,missions:msg.queue.length,plannerPool:{workers:planningPool.length,busy:planningPool.filter(p=>p.busy).length,
  pending:planningRequests.size,results:planningResults.size,
  vehicles:taxis.filter(t=>t.kind==='explorer').map(t=>({
  id:t.id,role:t.explorerRole??'balanced',
@@ -2293,6 +2296,6 @@ self.onmessage=async(event:MessageEvent<Init|Dispatch|AddRoads|AddTurnRestrictio
  startConnectivity:explorerStartIssues.get(t.id)??null,majorRoadSearch:majorRoadSearchDiagnostics.get(t.id)??null,incrementalSearch:majorSearches.has(t.id)?{visits:majorSearches.get(t.id)!.visits,frontier:majorSearches.get(t.id)!.heap.length,targets:majorSearches.get(t.id)!.entries.length,complete:majorSearches.get(t.id)!.complete}:null,idleReason:t.status==='IDLE'?(t.deliveryUntil?'rest':t.refillRequested?'refuel':energyPercent(t)<=10?'low-energy':(idleRetryAt.get(t.id)??0)>now?'retry-cooldown':(explorerSearchTier.get(t.id)??0)>0?'searching-wider':'awaiting-planning'):null,returnReason:t.status==='RETURNING'?(t.serviceDestination?'service':t.refillDestination?'refuel':t.pauseAtHome?'legacy-no-mission':t.shiftParked?'shift-or-parking':'unspecified'):null,missionId:explorerMissions.get(t.id)?.id??null,remainingEdges:Math.max(0,t.edgeIds.length-t.leg),idleMs:t.status==='IDLE'?Math.max(0,now-(idleSince.get(t.id)??now)):0,ferryReady:explorerFerryEligible(t,explorerExhaustionProof.get(t.id),now,
  energyPercent(t),purpleStartNear(t.position,explored,t)?.node??null,
  seenRoadIds.size,explored.size)&&!majorSearches.has(t.id),retryInMs:Math.max(0,(idleRetryAt.get(t.id)??0)-now),lastPlannedAt:missionPlannedAt.get(t.id)??null})),created:missionCounter,completed:completedExplorerMissions,interrupted:interruptedExplorerMissions,successorsPlanned:successorPlansThisDispatch,lastPlannedAt:Math.max(0,...missionPlannedAt.values())},passengerDispatch:{coverageAttempts,coverageStarts,coverageRoadFailures,
- coverageWaitingJobs,driverPreferenceAssignments,repositioning:taxis.filter(t=>t.status==='REPOSITIONING').length,repositionAttempts:taxiRepositionAttempts,repositionStarts:taxiRepositionSuccesses,repositionRouteFailures:taxiRepositionRouteFailures,mode:taxiMode,unprofitableSkips:taxiUnprofitableSkips,profitableAssignments:taxiProfitableAssignments,estimatedContribution:Math.round(taxiEstimatedContribution*100)/100,allowMission:msg.allowMission,allowTaxiShift:msg.allowTaxiShift,queueLength:queue.length,queueLimit:demand.queueLimit,eligibleStops:eligibleStops.size,depots:regionStates.map(region=>({id:region.id,available:region.available,waiting:region.waiting,limit:region.maxWaiting,localStops:passengerLocalStops.get(region.id)??null})),created:passengerRequestsCreated,requestGenerationFailures:passengerRequestsRejected,assignments:passengerAssignments,routeFailures:passengerRouteFailures,completed:passengerTripsCompleted,regionalCreated:regionalTripsCreated,intercityCreated:intercityTripsCreated,longTripRouteChecks,activeRegional:taxis.filter(t=>t.jobTripType==='regional'&&(t.status==='TO_PICKUP'||t.status==='TO_DROPOFF')).length,activeIntercity:taxis.filter(t=>t.jobTripType==='intercity'&&(t.status==='TO_PICKUP'||t.status==='TO_DROPOFF')).length,vehicles:taxis.filter(t=>!t.kind||t.kind==='taxi').map(t=>({id:t.id,status:t.status,idleMs:t.status==='IDLE'?Math.max(0,now-(idleSince.get(t.id)??now)):0,shiftEligible:msg.allowTaxiShift&&(!msg.availableTaxiIds||msg.availableTaxiIds.includes(t.id)),energyPercent:Math.round(energyPercent(t))}))},passengerIndex:{roads:passengerIndexedRoads.size,stops:passengerEligibleStops.size,rebuilds:passengerIndexRebuilds,added:passengerIndexAdded},discoveryIndex:{updates:discoveryIndexUpdates,rebuilds:discoveryIndexRebuilds,lastMs:Math.round(discoveryIndexLastMs*10)/10,revealedNodes:revealedNodesIndex.size,connectedNodes:connectedFrontierIndex.size,completionRoads:completionRoadsIndex.size,poiRoads:poiRoadsIndex.size}}});
+ coverageWaitingJobs,driverPreferenceAssignments,repositioning:taxis.filter(t=>t.status==='REPOSITIONING').length,repositionAttempts:taxiRepositionAttempts,repositionStarts:taxiRepositionSuccesses,repositionRouteFailures:taxiRepositionRouteFailures,mode:taxiMode,unprofitableSkips:taxiUnprofitableSkips,profitableAssignments:taxiProfitableAssignments,estimatedContribution:Math.round(taxiEstimatedContribution*100)/100,allowMission:msg.allowMission,allowTaxiShift:msg.allowTaxiShift,queueLength:queue.length,queueLimit:demand.queueLimit,eligibleStops:eligibleStops.size,depots:regionStates.map(region=>({id:region.id,available:region.available,idleSupply:region.idleSupply??0,remote:region.remote??false,waiting:region.waiting,limit:region.remote?Math.min(2,region.maxWaiting):region.maxWaiting,localStops:passengerLocalStops.get(region.id)??null})),created:passengerRequestsCreated,requestGenerationFailures:passengerRequestsRejected,demandEvaluations:passengerDemandEvaluations,demandSkips:passengerDemandSkips,demandOutcome:lastDemandOutcome,demandOutcomes:Object.fromEntries(passengerDemandOutcomes),localDemandRouteChecks,assignments:passengerAssignments,routeFailures:passengerRouteFailures,completed:passengerTripsCompleted,regionalCreated:regionalTripsCreated,intercityCreated:intercityTripsCreated,longTripRouteChecks,activeRegional:taxis.filter(t=>t.jobTripType==='regional'&&(t.status==='TO_PICKUP'||t.status==='TO_DROPOFF')).length,activeIntercity:taxis.filter(t=>t.jobTripType==='intercity'&&(t.status==='TO_PICKUP'||t.status==='TO_DROPOFF')).length,vehicles:taxis.filter(t=>!t.kind||t.kind==='taxi').map(t=>({id:t.id,status:t.status,idleMs:t.status==='IDLE'?Math.max(0,now-(idleSince.get(t.id)??now)):0,shiftEligible:msg.allowTaxiShift&&(!msg.availableTaxiIds||msg.availableTaxiIds.includes(t.id)),energyPercent:Math.round(energyPercent(t))}))},passengerIndex:{roads:passengerIndexedRoads.size,stops:passengerEligibleStops.size,rebuilds:passengerIndexRebuilds,added:passengerIndexAdded},discoveryIndex:{updates:discoveryIndexUpdates,rebuilds:discoveryIndexRebuilds,lastMs:Math.round(discoveryIndexLastMs*10)/10,revealedNodes:revealedNodesIndex.size,connectedNodes:connectedFrontierIndex.size,completionRoads:completionRoadsIndex.size,poiRoads:poiRoadsIndex.size}}});
  }catch(error){self.postMessage({type:'error',revision:activeRevision,error:String(error)});}
 };
