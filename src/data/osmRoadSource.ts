@@ -1,6 +1,8 @@
 /** Small cached real-world road extracts for headquarters, explorers and street-level views.
  * OSM node and edge IDs match the original geographic import convention. */
 import type {RoadSegment} from './roadTiles';
+import {diagnostic} from '../frontendDiagnostics';
+import {LIVE_ROAD_CACHE,encodeRoadJSON,decodeRoadJSON} from './roadPackageCache';
 import {hardcodedRoadSpeedKph,parsePostedSpeedKph} from './hardcodedSpeedLimits';
 import {parseTurnRestrictions,type OSMRestrictionRelation,type RoadTurnRestriction} from './osmTurnRestrictions';
 type OSMNode={type:'node';id:number;lat:number;lon:number};
@@ -54,7 +56,7 @@ export function parseRoadElements(elements:readonly OSMElement[]):RoadSegment[]{
 }
 
 export const LOCAL_REGION_SIZE=.02;
-const CACHE_NAME='travelempire-real-regions-v3-turns';
+const CACHE_NAME=LIVE_ROAD_CACHE;
 const localRequests=new Map<string,Promise<RoadSegment[]>>();
 type Bounds={west:number;east:number;south:number;north:number};
 export function localRegionId(point:[number,number]):string{
@@ -87,10 +89,10 @@ export function roadsInBounds(roads:readonly RoadSegment[],b:Bounds):RoadSegment
  });
 }
 async function cachedRegion(key:string):Promise<RoadSegment[]|undefined>{
- try{const c=await caches.open(CACHE_NAME);const r=await c.match(key);if(!r)return;const value=await r.json();return Array.isArray(value)?value:undefined;}catch{return;}
+ try{const c=await caches.open(CACHE_NAME);const r=await c.match(key);if(!r)return;const value=await decodeRoadJSON(r);return Array.isArray(value)?value:undefined;}catch{return;}
 }
-async function rememberRegion(key:string,roads:RoadSegment[]):Promise<void>{
- try{const c=await caches.open(CACHE_NAME);await c.put(key,new Response(JSON.stringify(roads),{headers:{'Content-Type':'application/json'}}));}catch{/* cache unavailable */}
+async function rememberRegion(key:string,roads:RoadSegment[]):Promise<boolean>{
+ try{const c=await caches.open(CACHE_NAME);try{await c.put(key,await encodeRoadJSON(roads));}catch(error){if(error instanceof DOMException&&error.name==='QuotaExceededError')return false;await c.put(key,await encodeRoadJSON(roads,false));}return true;}catch{return false;}
 }
 // Keep uncached requests serialized and bounded. Static packages are preferred
 // for larger datasets. Respect public Overpass fair-use and rate limits.
@@ -157,14 +159,14 @@ export function loadLocalRoadRegionById(id:string):Promise<RoadSegment[]>{
  const existing=localRequests.get(id);if(existing)return existing;
  const task=(async()=>{
   const key=new URL('data/local-road-region/v4/'+id+'.json',window.location.href).href;
-  const saved=await cachedRegion(key);if(saved!==undefined)return saved;
+  const saved=await cachedRegion(key);if(saved!==undefined){diagnostic('roads:cache',`source=region-cache tile=${id} segments=${saved.length}`);return saved;}
   // Previously cached road geometry and discoveries still work offline.
   const legacy=await cachedRegion(new URL('data/local-road-region/v3/'+id+'.json',window.location.href).href);
-  if(legacy!==undefined&&typeof navigator!=='undefined'&&!navigator.onLine)return legacy;
+  if(legacy!==undefined&&typeof navigator!=='undefined'&&!navigator.onLine){diagnostic('roads:cache',`source=legacy-region-cache tile=${id}`);return legacy;}
   const request=requestTail.then(()=>downloadRegion(id));
   requestTail=request.catch(()=>{});
-  try{const roads=await request;await rememberRegion(key,roads);return roads;}
-  catch(error){if(legacy!==undefined)return legacy;throw error;}
+  try{const roads=await request;const stored=await rememberRegion(key,roads);diagnostic('roads:cache',`source=network-region tile=${id} stored=${stored} segments=${roads.length}`);return roads;}
+  catch(error){if(legacy!==undefined){diagnostic('roads:cache',`source=legacy-region-cache tile=${id}`);return legacy;}throw error;}
  })().finally(()=>localRequests.delete(id));localRequests.set(id,task);return task;
 }
 export function loadLocalRoadRegion(point:[number,number]):Promise<RoadSegment[]>{

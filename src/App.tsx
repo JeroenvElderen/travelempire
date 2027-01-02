@@ -1,4 +1,5 @@
 import {diagnostic} from './frontendDiagnostics';
+import RoadLibraryPanel from './components/RoadLibraryPanel';
 let lastTaxiDispatchSignature='';
 let lastTaxiDispatchLogAt=0;
 let lastMajorExplorerLogAt=0;
@@ -28,7 +29,7 @@ import {isTaxiDispatchMode,type TaxiDispatchMode} from './simulation/taxiDispatc
 import {weatherTaxiSpeedFactor} from './simulation/livingWorld';
 import {legacyFreightEligible,planConstructionFreight,retrofitLegacyProjectFreight} from './constructionLogistics';
 import { useEffect, useMemo, useState, startTransition } from "react";
-import { BarChart3, Building2, CarFront, Compass, FlaskConical, Landmark, Map as MapIcon, Ship, Menu, Hotel, X, PanelLeftClose, PanelLeftOpen, Warehouse, SlidersHorizontal, CircleDollarSign, CalendarClock, Layers3, ScrollText, Plane, Truck, BusFront, Car, Anchor, Zap, ChartNoAxesCombined, HardHat, Palmtree, BriefcaseBusiness, GraduationCap, RotateCcw } from "lucide-react";
+import { BarChart3, Building2, CarFront, Compass, FlaskConical, Landmark, Map as MapIcon, Ship, Menu, Hotel, X, PanelLeftClose, PanelLeftOpen, Warehouse, SlidersHorizontal, CircleDollarSign, CalendarClock, Layers3, ScrollText, Plane, Truck, BusFront, Car, Anchor, Zap, ChartNoAxesCombined, HardHat, Palmtree, BriefcaseBusiness, GraduationCap, RotateCcw, Database } from "lucide-react";
 import WorldMap from "./components/WorldMap";
 import {resolvePurpleExplorerStart} from './simulation/explorerStart';
 import {grantExplorerInfrastructure,EXPANSION_ROLES} from './simulation/researchExplorerGrant';
@@ -425,6 +426,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
  const harbourPrefetchCursorRef=useRef(0);
  const stationLoadedRef=useRef<Set<string>>(new Set());
  const [roadPackages,setRoadPackages]=useState(0);
+ const [roadLibraryOpen,setRoadLibraryOpen]=useState(false);
  const [roadDiagnostics,setRoadDiagnostics]=useState({queued:0,edges:0,workerEdges:0});
  const [missionQueue,setMissionQueue]=useState<PassengerRequest[]>([]);
  const queueRef=useRef<PassengerRequest[]>([]);
@@ -3588,7 +3590,7 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
  const why=lockReason(name);return <button key={name} title={why??(name==='World'?'World Map':name)} aria-current={page===name?'page':undefined} aria-disabled={Boolean(why)} className={(page===name?'selected':'')+(why?' research-nav-locked':'')} onClick={()=>go(name)}><Icon size={19}/><span>{name==='World'?'World Map':name}{why?' 🔒':''}</span></button>;
 })}{company&&<button type="button" className="restart-game-nav" title="Restart game" onClick={restartGame}><RotateCcw size={19}/><span>Restart game</span></button>}<div className="nav-group-label">MANAGEMENT</div>{navigation.filter(n=>['Company','Finance','Investments','Hotels','Research','Explorer AI'].includes(n.name)).map(({name,icon:Icon})=>{
  const why=lockReason(name);return <button key={name} title={why??name} aria-current={page===name?'page':undefined} aria-disabled={Boolean(why)} className={(page===name?'selected':'')+(why?' research-nav-locked':'')} onClick={()=>go(name)}><Icon size={19}/><span>{name}{why?' 🔒':''}</span></button>;
-})}<div className="nav-group-label">DIAGNOSTICS</div><button type="button" className={consoleOpen?"selected":""} onClick={()=>{setPage('World');setConsoleMode('general');setConsoleOpen(true);setDrawerOpen(false)}}><ScrollText size={19}/><span>Frontend console</span></button><button type="button" className={consoleOpen&&consoleMode==='financial'?"selected":""} onClick={()=>{setPage('World');setConsoleMode('financial');setConsoleOpen(true);setDrawerOpen(false)}}><CircleDollarSign size={19}/><span>Financial console</span></button><div className="nav-group-label">FUTURE</div>{futureNavigation.map(({name,icon:Icon})=>{
+})}<div className="nav-group-label">DIAGNOSTICS</div>{company&&<button type="button" title="Road library" onClick={()=>{setRoadLibraryOpen(true);setDrawerOpen(false)}}><Database size={19}/><span>Road library</span></button>}<button type="button" className={consoleOpen?"selected":""} onClick={()=>{setPage('World');setConsoleMode('general');setConsoleOpen(true);setDrawerOpen(false)}}><ScrollText size={19}/><span>Frontend console</span></button><button type="button" className={consoleOpen&&consoleMode==='financial'?"selected":""} onClick={()=>{setPage('World');setConsoleMode('financial');setConsoleOpen(true);setDrawerOpen(false)}}><CircleDollarSign size={19}/><span>Financial console</span></button><div className="nav-group-label">FUTURE</div>{futureNavigation.map(({name,icon:Icon})=>{
  const why=lockReason(name);return <button key={name} type="button" title={why??(`${name} · Development brief`)} aria-disabled={Boolean(why)} aria-current={page===name?'page':undefined} className={(page===name?'selected':'')+(why?' research-nav-locked':'')} onClick={()=>go(name)}><Icon size={19}/><span>{name}{why?' 🔒':''}</span></button>;
 })}</nav><button className="sidebar-bottom nav-company-shortcut" title={company?.name??'Company'} onClick={()=>go('Company')}><span className="nav-company-avatar"><CarFront size={20}/></span><span className="nav-company-copy"><strong>{company?.name??'Create company'}</strong><small>{company?'Company workspace':'Set up your company'}</small></span></button></aside>
  {dailyReport&&<DailySummaryModal summary={dailyReport} onClose={()=>setDailyReport(null)} companyName={company?.name??'TravelEmpire'} valuation={dailyReportCredit?.companyValue} creditScore={dailyReportCredit?.score} researchName={activeResearchProject?.name}/>}
@@ -3691,5 +3693,6 @@ export default function App({startNewGame=false}:{startNewGame?:boolean}={}){
  {page==='World'&&placingHotelLand&&<div className="hotel-land-pick"><div><strong><Building2 size={17}/> Select hotel development land</strong><small>Tap near a road · {hotelPlotSize.width} × {hotelPlotSize.height} m ({hotelPlotSize.width*hotelPlotSize.height} m²) · {new Intl.NumberFormat('en-IE',{style:'currency',currency:'EUR',maximumFractionDigits:0}).format(hotelPlotCostCents(hotelPlotSize)/100)}</small></div><button type="button" onClick={()=>{setPlacingHotelLand(false);setSelecting(false);setPage('Hotels');}}>Cancel</button></div>}
  {!company&&page==='World'&&!selecting&&<button className="start-company-button" onClick={()=>{setPage('Company');setShowSetup(true);}}>+ Create company</button>}
  </main>
+ {roadLibraryOpen&&company&&<RoadLibraryPanel location={company.headquarters} onClose={()=>setRoadLibraryOpen(false)}/>}
  <div className="mobile-nav-hud"><button type="button" className="mobile-nav-fab" aria-label="Open sidebar navigation" aria-expanded={drawerOpen} onClick={()=>setDrawerOpen(true)}><Menu size={23}/></button></div></div>;
 }
